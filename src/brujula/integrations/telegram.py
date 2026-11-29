@@ -8,7 +8,6 @@ import logging
 import re
 from contextlib import suppress
 from pathlib import Path
-from time import monotonic
 from typing import Any
 
 import httpx
@@ -18,6 +17,7 @@ from brujula.config.settings import Settings
 from brujula.db.engine import get_sessionmaker
 from brujula.db.safety import database_path
 from brujula.db.writes import BackupError
+from brujula.domain.dates import month_bounds, today
 
 from . import agent_tools, agent_usage, telegram_history
 from .agent_api import AgentAPI, ProviderError
@@ -27,14 +27,15 @@ logger = logging.getLogger(__name__)
 
 WELCOME = (
     "Cuéntame por texto o audio qué gasto, ingreso, transferencia o préstamo quieres registrar. "
-    "También puedes pedirme un reporte de gastos por categoría. "
+    "Usa /gastos para consultar tus gastos por categoría. "
     "Usa /historial para revisar tus dos últimas conversaciones guardadas, "
     "/cancelar para empezar de nuevo o /uso para consultar el consumo de las API."
 )
 CONFIRM = {"sí", "si", "confirmo", "guardar", "confirma", "sí, confirma"}
 MAX_MESSAGE = 2000
 MAX_SESSION_TEXT = 24000
-SESSION_IDLE = 30 * 60
+SESSION_IDLE = 3 * 60
+EXPENSE_PERIODS = {"gastos:hoy": "Hoy", "gastos:mes": "Este mes"}
 
 
 class MovementBot:
@@ -48,7 +49,8 @@ class MovementBot:
         self.confirm_message: int | None = None
         self.choice_message: int | None = None
         self.choices: tuple[str, ...] = ()
-        self.last_turn = 0.0
+        self.expense_message: int | None = None
+        self.idle_task: asyncio.Task[None] | None = None
 
     def reset(self) -> None:
         self.history.clear()
@@ -56,6 +58,57 @@ class MovementBot:
         self.confirm_message = None
         self.choice_message = None
         self.choices = ()
+        self.expense_message = None
+
+    def stop_idle_timer(self) -> None:
+        if self.idle_task is not None:
+            self.idle_task.cancel()
+            self.idle_task = None
+
+    async def expire_session(self) -> None:
+        await asyncio.sleep(SESSION_IDLE)
+        self.idle_task = None
+        expense_message = self.expense_message
+        self.reset()
+        await self.clear_expense_buttons(expense_message)
+        with suppress(TelegramError):
+            await self.send(
+                "La sesión se cerró por inactividad. Escribe un mensaje o envía un comando "
+                "para empezar de nuevo."
+            )
+
+    async def clear_expense_buttons(self, message_id: int | None) -> None:
+        if message_id is not None:
+            with suppress(TelegramError):
+                await self.api.call(
+                    "editMessageReplyMarkup", chat_id=self.chat_id, message_id=message_id,
+                    reply_markup={"inline_keyboard": []},
+                )
+
+    async def open_expenses(self) -> None:
+        await self.clear_expense_buttons(self.expense_message)
+        self.expense_message = None
+        result = await self.api.call(
+            "sendMessage", chat_id=self.chat_id, text="¿Qué gastos quieres consultar?",
+            reply_markup={"inline_keyboard": [[
+                {"text": label, "callback_data": action}
+                for action, label in EXPENSE_PERIODS.items()
+            ]]},
+        )
+        self.expense_message = result["message_id"]
+
+    async def show_expenses(self, action: str) -> None:
+        message_id, self.expense_message = self.expense_message, None
+        await self.clear_expense_buttons(message_id)
+        async with get_sessionmaker()() as session:
+            day = today(await agent_tools.local_timezone(session))
+            start = day if action == "gastos:hoy" else month_bounds(day)[0]
+            dates = f"{day:%d/%m/%Y}" if start == day else f"{start:%d/%m/%Y} al {day:%d/%m/%Y}"
+            label = EXPENSE_PERIODS[action].lower()
+            report = await agent_tools.expense_summary(
+                session, start, day, f"Gastos de {label} · {dates}"
+            )
+        await self.send(report)
 
     async def send(
         self, text: str, *, confirmation: bool = False, choices: tuple[str, ...] = ()
@@ -116,16 +169,19 @@ class MovementBot:
     async def turn(self, text: str, *, transcribed: bool = False) -> None:
         text = text.strip()
         command = text.casefold().rstrip(".! ")
-        if command == "/start":
-            self.reset()
-            await self.send(WELCOME)
-            return
-        if command == "/cancelar":
-            self.reset()
-            await self.send("Conversación cancelada. Cuéntame qué quieres registrar.")
-            return
         action, _, period = command.partition(" ")
         action = action.split("@", 1)[0]
+        if action in {"/start", "/cancelar"}:
+            await self.clear_expense_buttons(self.expense_message)
+            self.reset()
+            await self.send(
+                WELCOME if action == "/start"
+                else "Sesión cancelada. Escribe un mensaje o envía un comando para empezar."
+            )
+            return
+        if action == "/gastos":
+            await self.open_expenses()
+            return
         if action == "/historial":
             try:
                 conversations = await asyncio.to_thread(
@@ -274,11 +330,46 @@ class MovementBot:
             return
         if sender.get("id") != self.chat_id:
             return
-        now = monotonic()
-        if now - self.last_turn > SESSION_IDLE:
-            self.reset()
-        self.last_turn = now
+        action = callback.get("data", "") if callback else ""
+        expense_button = action in EXPENSE_PERIODS
+        if callback and expense_button and (
+            self.expense_message is None or self.expense_message != message.get("message_id")
+        ):
+            with suppress(TelegramError):
+                await self.api.call(
+                    "answerCallbackQuery", callback_query_id=callback["id"],
+                    text="Esta consulta ya se cerró. Envía /gastos para empezar otra.",
+                )
+            return
+        if self.expense_message is not None and not expense_button:
+            text = message.get("text", "") if not callback else ""
+            command = text.strip().casefold().partition(" ")[0].split("@", 1)[0]
+            if command not in {"/gastos", "/cancelar", "/start", "/historial", "/uso", "/consumo"}:
+                if callback:
+                    with suppress(TelegramError):
+                        await self.api.call(
+                            "answerCallbackQuery", callback_query_id=callback["id"],
+                            text="Termina la consulta de gastos o envía /cancelar.",
+                        )
+                else:
+                    await self.send("Elige Hoy o Este mes, o envía /cancelar para salir.")
+                return
 
+        self.stop_idle_timer()
+        try:
+            if callback and expense_button:
+                with suppress(TelegramError):
+                    await self.api.call("answerCallbackQuery", callback_query_id=callback["id"])
+                await self.show_expenses(action)
+            else:
+                await self.handle_conversation(callback, message)
+        finally:
+            if self.expense_message is not None or self.history:
+                self.idle_task = asyncio.create_task(self.expire_session())
+
+    async def handle_conversation(
+        self, callback: dict[str, Any] | None, message: dict[str, Any]
+    ) -> None:
         if callback:
             message_id = message.get("message_id")
             confirmation = self.confirm_message is not None and message_id == self.confirm_message
@@ -349,35 +440,39 @@ async def run_telegram(settings: Settings) -> None:
         bot = MovementBot(api, int(chat_id), agent, data_dir / telegram_history.FILENAME)
         offset: int | None = None
         connected = False
-        while True:
-            try:
-                updates = await api.call(
-                    "getUpdates", timeout=25, allowed_updates=["message", "callback_query"],
-                    **({"offset": offset} if offset is not None else {}),
-                )
-            except TelegramError as exc:
-                logger.warning("Bot de Telegram a la espera de conexión: %s", exc)
-                await asyncio.sleep(max(5, exc.retry_after))
-                continue
-            if not connected:
-                logger.info("Bot de Telegram conectado mediante long polling.")
-                connected = True
-                with suppress(TelegramError):
-                    await api.call(
-                        "setMyCommands", scope={"type": "chat", "chat_id": int(chat_id)},
-                        commands=[
-                            {"command": "start", "description": "Iniciar conversación"},
-                            {"command": "uso", "description": "Ver uso de las API del mes"},
-                            {"command": "historial", "description": "Ver conversaciones recientes"},
-                            {"command": "cancelar", "description": "Cancelar el registro"},
-                        ],
-                    )
-            for update in updates:
+        try:
+            while True:
                 try:
-                    await bot.handle(update)
-                except Exception as exc:
-                    logger.warning("No se pudo procesar la actualización de Telegram (%s).",
-                                   type(exc).__name__)
+                    updates = await api.call(
+                        "getUpdates", timeout=25, allowed_updates=["message", "callback_query"],
+                        **({"offset": offset} if offset is not None else {}),
+                    )
+                except TelegramError as exc:
+                    logger.warning("Bot de Telegram a la espera de conexión: %s", exc)
+                    await asyncio.sleep(max(5, exc.retry_after))
+                    continue
+                if not connected:
+                    logger.info("Bot de Telegram conectado mediante long polling.")
+                    connected = True
                     with suppress(TelegramError):
-                        await bot.send("No pude completar la solicitud. Revisa el último mensaje.")
-                offset = update["update_id"] + 1
+                        await api.call(
+                            "setMyCommands", scope={"type": "chat", "chat_id": int(chat_id)},
+                            commands=[
+                                {"command": "start", "description": "Iniciar conversación"},
+                                {"command": "gastos", "description": "Ver gastos por categoría"},
+                                {"command": "uso", "description": "Ver uso de las API del mes"},
+                                {"command": "historial", "description": "Ver conversaciones"},
+                                {"command": "cancelar", "description": "Cancelar el registro"},
+                            ],
+                        )
+                for update in updates:
+                    try:
+                        await bot.handle(update)
+                    except Exception as exc:
+                        logger.warning("No se pudo procesar la actualización de Telegram (%s).",
+                                       type(exc).__name__)
+                        with suppress(TelegramError):
+                            await bot.send("No pude completar la solicitud. Inténtalo de nuevo.")
+                    offset = update["update_id"] + 1
+        finally:
+            bot.stop_idle_timer()

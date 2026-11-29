@@ -62,6 +62,11 @@ Toca **Sí, guardar**, responde «sí» o usa **Cambiar fecha** para corregir el
 de todos o de alguno. También puedes pedir «¿Cuánto gasté este mes por categoría?».
 `/cancelar` reinicia la conversación.
 
+`/gastos` muestra **Hoy** y **Este mes**. Ambos consultan la base de Brújula
+directamente y devuelven el total y el desglose de las categorías con gastos.
+**Este mes** abarca desde el día 1 hasta hoy, con la fecha local de Brújula.
+La consulta y las conversaciones del bot se cierran tras tres minutos sin respuesta.
+
 El [prompt editable](src/brujula/integrations/telegram-agent.md) se lee en cada
 consulta. El bot usa GPT-6 Luna con razonamiento desactivado y Scribe v2 para
 audio. Telegram aloja el mensaje original, ElevenLabs recibe el archivo de audio

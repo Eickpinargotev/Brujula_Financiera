@@ -292,16 +292,27 @@ async def save(payloads: list[Payload]) -> list[int]:
     return ids
 
 
+async def expense_summary(
+    session: AsyncSession, start: date, end: date, heading: str
+) -> str:
+    results = await repository.gasto_por_sobre_rango(session, start, end)
+    results = {category: value for category, value in results.items() if value > 0}
+    rows = [heading]
+    if not results:
+        rows.append("No hay gastos registrados en este periodo.")
+    rows.extend(f"• {key}: {usd(value)}" for key, value in
+                sorted(results.items(), key=lambda entry: (-entry[1], entry[0])))
+    total = sum((Decimal(str(value)) for value in results.values()), Decimal(0))
+    rows.append(f"Total: {usd(total)}")
+    return "\n".join(rows)
+
+
 async def report(args: dict[str, Any]) -> str:
     start = date.fromisoformat(args["desde"])
     end = date.fromisoformat(args["hasta"])
     if start > end:
         raise ValueError("¿Qué fechas debo usar para el reporte? La inicial va primero.")
     async with get_sessionmaker()() as session:
-        results = await repository.gasto_por_sobre_rango(session, start, end)
-    rows = [f"Gastos del {start:%d/%m/%Y} al {end:%d/%m/%Y}"]
-    rows.extend(f"• {key}: {usd(value)}" for key, value in
-                sorted(results.items(), key=lambda entry: (-entry[1], entry[0])))
-    total = sum((Decimal(str(value)) for value in results.values()), Decimal(0))
-    rows.append(f"Total: {usd(total)}")
-    return "\n".join(rows)
+        return await expense_summary(
+            session, start, end, f"Gastos del {start:%d/%m/%Y} al {end:%d/%m/%Y}"
+        )

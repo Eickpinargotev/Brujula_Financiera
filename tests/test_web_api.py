@@ -1371,3 +1371,76 @@ async def test_telegram_agente_audio_botones_registro_y_reporte(
         assert "2 movimientos guardados" in prompt["text"]
         after = (await client.get("/api/movimientos")).json()
         assert sorted(row["monto"] for row in after if row not in before) == [10, 20]
+
+
+async def test_telegram_gastos_por_periodo_sin_agente(
+    client: httpx.AsyncClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("brujula.integrations.telegram.today", lambda _timezone: date(2026, 11, 29))
+    await _login(client)
+    await _mov(client, "gasto", 7.55, "2026-11-29", sobre="personal")
+    await _mov(client, "gasto", 12.50, "2026-11-01", sobre="familia")
+    await _mov(client, "gasto", 30, "2026-11-30", sobre="familia")
+    await _mov(client, "gasto", 90, "2026-10-31", sobre="familia")
+    messages: list[dict[str, Any]] = []
+    callbacks: list[dict[str, Any]] = []
+    chat = {"id": 42, "type": "private"}
+    user = {"id": 42}
+
+    def telegram(request: httpx.Request) -> httpx.Response:
+        data = json.loads(request.content)
+        method = request.url.path.rsplit("/", 1)[-1]
+        if method == "sendMessage":
+            messages.append(data)
+            result: Any = {"message_id": len(messages)}
+        else:
+            assert method in {"answerCallbackQuery", "editMessageReplyMarkup"}
+            callbacks.append(data)
+            result = True
+        return httpx.Response(200, json={"ok": True, "result": result})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(telegram)) as transport:
+        bot = MovementBot(TelegramAPI(transport, "1:mock"), 42,
+                          AgentAPI(transport, "test", "test", tmp_path / "usage.jsonl"),
+                          tmp_path / "history.json")
+
+        async def command(text: str) -> None:
+            await bot.handle({"message": {"from": user, "chat": chat, "text": text}})
+
+        async def press(action: str, message_id: int) -> None:
+            await bot.handle({"callback_query": {
+                "id": "tap", "from": user, "data": action,
+                "message": {"chat": chat, "message_id": message_id},
+            }})
+
+        await command("/gastos")
+        menu = len(messages)
+        assert [
+            button["text"] for button in messages[-1]["reply_markup"]["inline_keyboard"][0]
+        ] == ["Hoy", "Este mes"]
+        await command("Un texto mientras está abierto el menú")
+        await bot.handle({"message": {"from": user, "chat": chat, "voice": {"file_id": "mock"}}})
+        await press("gastos:hoy", menu)
+        assert "personal: $7,55" in messages[-1]["text"]
+        assert "familia:" not in messages[-1]["text"]
+        assert "Total: $7,55" in messages[-1]["text"]
+        assert bot.idle_task is None
+
+        await command("/gastos")
+        await press("gastos:mes", len(messages))
+        assert "01/11/2026 al 29/11/2026" in messages[-1]["text"]
+        assert "familia: $12,50" in messages[-1]["text"]
+        assert "personal: $7,55" in messages[-1]["text"]
+        assert "transporte:" not in messages[-1]["text"]
+        assert "Total: $20,05" in messages[-1]["text"]
+
+        monkeypatch.setattr("brujula.integrations.telegram.SESSION_IDLE", 0)
+        await command("/gastos")
+        expired_menu = len(messages)
+        assert bot.idle_task is not None
+        await bot.idle_task
+        assert "La sesión se cerró por inactividad" in messages[-1]["text"]
+        assert bot.expense_message is None
+        await press("gastos:mes", expired_menu)
+        assert "consulta ya se cerró" in callbacks[-1]["text"]
+        assert not (tmp_path / "usage.jsonl").exists()
