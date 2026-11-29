@@ -29,10 +29,9 @@ const state = {
   filtroCuenta: "", activeView: "resumen",
   loanGroups: [], loanTotals: { por_cobrar: 0, por_pagar: 0 },
   editId: null, editKind: null, prefs: loadPrefs(),
-  // Periodo del Resumen: arranca en el último mes CON datos.
-  resRange: { preset: "mes", desde: null, hasta: null },
+  resRange: { preset: "mes_actual", desde: null, hasta: null },
   movRange: { preset: "mes_actual", desde: null, hasta: null },
-  repRange: { preset: "mes", desde: null, hasta: null },
+  repRange: { preset: "mes_actual", desde: null, hasta: null },
   dias: { dias: [], meses: [], primero: null, ultimo: null,
     primero_contable: null, ultimo_contable: null, total: 0 },
   diasSet: new Set(),
@@ -317,7 +316,7 @@ function populateForm() {
   if (fuentePrevia && state.catalogos.fuentes_ingreso.includes(fuentePrevia)) {
     $("#f-fuente").value = fuentePrevia;
   }
-  if (!$("#f-fecha").value) $("#f-fecha").value = (state.overview ? state.overview.hoy : new Date().toISOString().slice(0, 10));
+  if (!$("#f-fecha").value && state.dias.hoy) $("#f-fecha").value = state.dias.hoy;
   const accountOptions = state.catalogos.cuentas
     .map((a) => `<option value="${a.id}">${esc(a.nombre)}</option>`).join("");
   for (const id of ["#f-account", "#f-transfer-source", "#f-transfer-destination"]) {
@@ -1046,8 +1045,6 @@ function closeConfirm(val) {
 let _cal = null;
 const rangoDe = (pfx) =>
   pfx === "mov" ? state.movRange : (pfx === "rep" ? state.repRange : state.resRange);
-const presetRange = (preset) => movPresetRange(preset);
-const periodPreset = (pfx, preset) => pfx === "res" ? resPresetRange(preset) : movPresetRange(preset);
 
 function updateRangeLabels(pfx) {
   const r = rangoDe(pfx);
@@ -1058,7 +1055,7 @@ function updateRangeLabels(pfx) {
     const active = b.dataset.preset === r.preset;
     b.classList.toggle("active", active);
     b.setAttribute("aria-pressed", String(active));
-    b.disabled = b.dataset.preset !== "mes_actual" && state.diasSet.size === 0;
+    b.disabled = !state.dias.hoy || (b.dataset.preset !== "mes_actual" && state.diasSet.size === 0);
   });
 }
 
@@ -1074,30 +1071,21 @@ async function applyPeriod(pfx, range) {
   }
 }
 
-/* Presets basados en DATOS: el último mes con movimientos, el anterior a ese, o todo. */
-function resPresetRange(preset) {
-  const primero = state.dias.primero_contable;
-  const ultimo = state.dias.ultimo_contable;
-  return rangeFromData(preset, primero, ultimo);
+function periodPreset(view, preset) {
+  const { hoy, mes_actual, primero, ultimo, primero_contable, ultimo_contable } = state.dias;
+  if (preset === "mes_actual") return mes_actual;
+  const first = view === "res" ? primero_contable : primero;
+  const last = view === "res" ? ultimo_contable : ultimo;
+  if (preset === "dia") return { desde: last || hoy, hasta: last || hoy };
+  return { desde: first || mes_actual?.desde, hasta: last || hoy };
 }
-function movPresetRange(preset) {
-  return rangeFromData(preset, state.dias.primero, state.dias.ultimo);
+
+function refreshPeriod(view) {
+  const range = rangoDe(view);
+  if (range.preset !== "custom") Object.assign(range, periodPreset(view, range.preset));
+  updateRangeLabels(view);
 }
-function rangeFromData(preset, primero, ultimo) {
-  const hoy = state.overview ? state.overview.hoy : new Date().toISOString().slice(0, 10);
-  if (preset === "mes_actual") return { desde: primerDia(hoy), hasta: finDeMes(hoy) };
-  const ref = ultimo || hoy;
-  if (preset === "dia") return { desde: ref, hasta: ref };
-  if (preset === "todo") return { desde: primero || primerDia(ref), hasta: ultimo || ref };
-  if (preset === "mes_pasado") {
-    // Mes calendario anterior al último con datos.
-    const [y, m] = ref.split("-").map(Number);
-    const d = new Date(y, m - 2, 1);
-    const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-01`;
-    return { desde: iso, hasta: finDeMes(iso) };
-  }
-  return { desde: primerDia(ref), hasta: finDeMes(ref) }; // "mes"
-}
+
 async function updateRepCount() {
   const r = state.repRange;
   const el = $("#rep-count");
@@ -1141,8 +1129,7 @@ function showView(view) {
   const sa = document.querySelector(".scroll-area");
   if (sa) sa.scrollTop = 0;
   if (view === "reportes") {
-    if (state.repRange.preset !== "custom") Object.assign(state.repRange, presetRange(state.repRange.preset));
-    updateRangeLabels("rep");
+    refreshPeriod("rep");
     updateRepCount();
   }
   renderActiveCharts();
@@ -1157,15 +1144,15 @@ async function refresh() {
   // Días con datos: definen los atajos y los puntos del calendario.
   state.dias = await api("/api/dias");
   state.diasSet = new Set(state.dias.dias.map((d) => d.fecha));
+  refreshPeriod("res");
   const rr = state.resRange;
-  if (rr.preset !== "custom") Object.assign(rr, resPresetRange(rr.preset));
   // El rango personalizado se respeta tal cual lo eligió el dueño (aunque no tenga datos:
   // un periodo vacío es información válida — el semáforo lo muestra con el arrastre).
   const qs = rr.desde && rr.hasta ? `?desde=${rr.desde}&hasta=${rr.hasta}` : "";
   state.overview = await api("/api/overview" + qs);
-  updateRangeLabels("res");
-  // Recalcula el rango de movimientos con la fecha del servidor (salvo personalizado).
-  if (state.movRange.preset !== "custom") Object.assign(state.movRange, presetRange(state.movRange.preset));
+  refreshPeriod("mov");
+  refreshPeriod("rep");
+  if (state.activeView === "reportes") await updateRepCount();
   const r = state.movRange;
   let q = "/api/movimientos?limit=500";
   // La categoría elegida ya implica el tipo, así que basta con mandarlo una vez.
@@ -1205,7 +1192,6 @@ async function refresh() {
   }
   renderKPIs(); renderSobres(); renderMovTable();
   populateForm(); populateFiltroCat(); populateFiltroCuenta();
-  updateRangeLabels("mov");
   renderActiveCharts();
   setOnline(true);
 }
@@ -1394,7 +1380,9 @@ async function init() {
   for (const pfx of ["res", "mov", "rep"]) {
     $$(`#${pfx}-range-seg .seg-btn`).forEach((b) => b.addEventListener("click", () =>
       applyPeriod(pfx, { ...periodPreset(pfx, b.dataset.preset), preset: b.dataset.preset })));
-    $(`[data-period="${pfx}"]`).addEventListener("click", (ev) => _cal.open(pfx, ev.currentTarget));
+    $(`[data-period="${pfx}"]`).addEventListener("click", (ev) => {
+      if (state.dias.hoy) _cal.open(pfx, ev.currentTarget);
+    });
   }
   $("#btn-descargar").addEventListener("click", descargarReporte);
 

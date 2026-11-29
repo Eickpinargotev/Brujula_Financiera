@@ -7,6 +7,7 @@ import json
 import logging
 import re
 from contextlib import suppress
+from pathlib import Path
 from time import monotonic
 from typing import Any
 
@@ -18,7 +19,7 @@ from brujula.db.engine import get_sessionmaker
 from brujula.db.safety import database_path
 from brujula.db.writes import BackupError
 
-from . import agent_tools, agent_usage
+from . import agent_tools, agent_usage, telegram_history
 from .agent_api import AgentAPI, ProviderError
 from .telegram_api import TelegramAPI, TelegramError
 
@@ -27,7 +28,8 @@ logger = logging.getLogger(__name__)
 WELCOME = (
     "Cuéntame por texto o audio qué gasto, ingreso, transferencia o préstamo quieres registrar. "
     "También puedes pedirme un reporte de gastos por categoría. "
-    "Usa /cancelar para empezar de nuevo o /uso para consultar el consumo de las API."
+    "Usa /historial para revisar tus dos últimas conversaciones guardadas, "
+    "/cancelar para empezar de nuevo o /uso para consultar el consumo de las API."
 )
 CONFIRM = {"sí", "si", "confirmo", "guardar", "confirma", "sí, confirma"}
 MAX_MESSAGE = 2000
@@ -36,11 +38,12 @@ SESSION_IDLE = 30 * 60
 
 
 class MovementBot:
-    def __init__(self, api: TelegramAPI, chat_id: int, agent: AgentAPI) -> None:
+    def __init__(self, api: TelegramAPI, chat_id: int, agent: AgentAPI, history_path: Path) -> None:
         self.api = api
         self.chat_id = chat_id
         self.agent = agent
-        self.history: list[dict[str, Any]] = []
+        self.history_path = history_path
+        self.history: list[dict[str, str]] = []
         self.pending: list[agent_tools.Payload] = []
         self.confirm_message: int | None = None
         self.choice_message: int | None = None
@@ -80,7 +83,7 @@ class MovementBot:
             elif options:
                 self.choice_message = result["message_id"]
 
-    async def save(self) -> None:
+    async def save(self, confirmation: dict[str, str]) -> None:
         if not self.pending:
             return
         try:
@@ -95,13 +98,22 @@ class MovementBot:
             self.history.append({"role": "assistant", "content": detail})
             await self.send(detail + " Dime qué dato debemos corregir.")
             return
-        self.reset()
         if len(ids) == 1:
-            await self.send(f"Movimiento guardado en Brújula · #{ids[0]}.")
+            receipt = f"Movimiento guardado en Brújula · #{ids[0]}."
         else:
-            await self.send(f"{len(ids)} movimientos guardados en Brújula.")
+            receipt = f"{len(ids)} movimientos guardados en Brújula."
+        messages = [*self.history, confirmation, {"role": "assistant", "content": receipt}]
+        self.reset()
+        try:
+            await asyncio.to_thread(
+                telegram_history.record, self.history_path, self.chat_id, messages
+            )
+        except (OSError, ValueError, KeyError, TypeError):
+            logger.warning("No se pudo guardar el historial de conversaciones de Telegram.")
+            receipt += " El historial de la conversación no pudo guardarse."
+        await self.send(receipt)
 
-    async def turn(self, text: str) -> None:
+    async def turn(self, text: str, *, transcribed: bool = False) -> None:
         text = text.strip()
         command = text.casefold().rstrip(".! ")
         if command == "/start":
@@ -114,6 +126,19 @@ class MovementBot:
             return
         action, _, period = command.partition(" ")
         action = action.split("@", 1)[0]
+        if action == "/historial":
+            try:
+                conversations = await asyncio.to_thread(
+                    telegram_history.recent, self.history_path, self.chat_id
+                )
+                response = telegram_history.display(conversations)
+            except (OSError, ValueError, KeyError, TypeError):
+                response = "No pude leer el historial de conversaciones."
+            await self.send(response)
+            return
+        user_message = {"role": "user", "content": text}
+        if transcribed:
+            user_message["source"] = "audio"
         if command == "uso" or action in {"/uso", "/consumo"}:
             async with get_sessionmaker()() as session:
                 timezone = await agent_tools.local_timezone(session)
@@ -121,7 +146,7 @@ class MovementBot:
             return
         if command in CONFIRM:
             if self.pending:
-                await self.save()
+                await self.save(user_message)
             else:
                 await self.send("No hay movimientos pendientes de confirmar.")
             return
@@ -137,8 +162,10 @@ class MovementBot:
         self.confirm_message = None
         self.choice_message = None
         self.choices = ()
-        user_message = {"role": "user", "content": text}
-        messages = [*self.history, user_message]
+        messages = [
+            {"role": item["role"], "content": item["content"]}
+            for item in [*self.history, user_message]
+        ]
         async with get_sessionmaker()() as session:
             current = await agent_tools.catalog(session)
         try:
@@ -223,7 +250,7 @@ class MovementBot:
         except TelegramError:
             await self.send("No pude descargar el audio de Telegram. Intenta enviarlo de nuevo.")
             return
-        await self.turn(transcript)
+        await self.turn(transcript, transcribed=True)
 
     async def handle(self, update: dict[str, Any]) -> None:
         callback = update.get("callback_query")
@@ -251,14 +278,17 @@ class MovementBot:
                 )
             action = callback.get("data", "")
             if confirmation and action == "agent:save":
-                await self.save()
+                await self.save({"role": "user", "content": "Sí, guardar"})
             elif confirmation and action == "agent:date":
                 question = "Dime la fecha correcta y a qué movimientos aplica."
                 if len(self.pending) == 1:
                     question = "¿Qué fecha quieres usar para este movimiento?"
                 self.pending.clear()
                 self.confirm_message = None
-                self.history.append({"role": "assistant", "content": question})
+                self.history.extend([
+                    {"role": "user", "content": "Cambiar fecha"},
+                    {"role": "assistant", "content": question},
+                ])
                 await self.send(question)
             elif confirmation and action == "agent:cancel":
                 await self.turn("/cancelar")
@@ -297,12 +327,13 @@ async def run_telegram(settings: Settings) -> None:
 
     async with httpx.AsyncClient(timeout=40, trust_env=False) as client:
         api = TelegramAPI(client, token)
+        data_dir = database_path(settings.database_url).parent
         agent = AgentAPI(
             client, settings.openai_api_key.get_secret_value().strip(),
             settings.elevenlabs_api_key.get_secret_value().strip(),
-            database_path(settings.database_url).parent / "telegram-api-usage.jsonl",
+            data_dir / "telegram-api-usage.jsonl",
         )
-        bot = MovementBot(api, int(chat_id), agent)
+        bot = MovementBot(api, int(chat_id), agent, data_dir / telegram_history.FILENAME)
         offset: int | None = None
         connected = False
         while True:
@@ -324,7 +355,8 @@ async def run_telegram(settings: Settings) -> None:
                         commands=[
                             {"command": "start", "description": "Iniciar conversación"},
                             {"command": "uso", "description": "Ver uso de las API del mes"},
-                            {"command": "cancelar", "description": "Cancelar los movimientos pendientes"},
+                            {"command": "historial", "description": "Ver conversaciones recientes"},
+                            {"command": "cancelar", "description": "Cancelar el registro"},
                         ],
                     )
             for update in updates:

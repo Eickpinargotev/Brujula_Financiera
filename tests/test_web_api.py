@@ -239,7 +239,7 @@ async def test_cuentas_movimientos_transferencias_y_conciliacion(
     transfer_id = created.json()["id"]
     balances = (await client.get("/api/cuentas")).json()
     assert [a["saldo"] for a in balances["items"]] == [50.0, 0.0, 30.0, 0.0]
-    overview = (await client.get("/api/overview")).json()
+    overview = (await client.get("/api/overview?desde=2026-09-01&hasta=2026-09-30")).json()
     assert overview["cuentas"]["total"] == 80.0
     assert overview["kpis"]["ingreso_mes"] == 100.0
     assert overview["kpis"]["gasto_mes"] == 20.0
@@ -299,7 +299,12 @@ async def _gasto(client: httpx.AsyncClient, fecha: str, monto: float, desc: str)
     return int(r.json()["id"])
 
 
-async def test_dias_con_datos_y_periodo_por_defecto(client: httpx.AsyncClient) -> None:
+async def test_dias_con_datos_y_periodo_por_defecto(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    local_day = date(2026, 11, 28)
+    monkeypatch.setattr("brujula.web.routes.api.today", lambda: local_day)
+    monkeypatch.setattr("brujula.web.overview.today", lambda: local_day)
     await _login(client)
     # Sin historial: no hay días y el periodo cae en el mes en curso.
     d = (await client.get("/api/dias")).json()
@@ -323,12 +328,14 @@ async def test_dias_con_datos_y_periodo_por_defecto(client: httpx.AsyncClient) -
     ]
     assert (d["primero"], d["ultimo"], d["total"]) == ("2026-03-10", "2026-05-20", 4)
 
-    # Por defecto: el ÚLTIMO MES CON DATOS (mayo), no el mes en curso.
+    await _gasto(client, "2026-11-28", 10, "noviembre")
+    await _gasto(client, "2026-12-01", 99, "diciembre")
     data = (await client.get("/api/overview")).json()
-    assert data["periodo"] == {
-        "desde": "2026-05-01", "hasta": "2026-05-31", "meses": 1, "mes_exacto": True
-    }
-    assert data["kpis"]["gasto_mes"] == 55.0
+    d = (await client.get("/api/dias")).json()
+    assert d["hoy"] == "2026-11-28" and d["ultimo"] == "2026-12-01"
+    assert d["mes_actual"] == {"desde": "2026-11-01", "hasta": "2026-11-30"}
+    assert data["periodo"] == {**d["mes_actual"], "meses": 1, "mes_exacto": True}
+    assert data["kpis"]["gasto_mes"] == 10.0
 
     # Un solo día.
     r = await client.get("/api/overview", params={"desde": "2026-05-04", "hasta": "2026-05-04"})
@@ -636,8 +643,8 @@ async def test_arrastre_positivo_entre_meses(client: httpx.AsyncClient) -> None:
     await _mov(client, "ingreso", 1000, "2026-07-05", fuente_ingreso="trabajo")
     await _mov(client, "gasto", 30, "2026-07-10", sobre="familia")
 
-    data = (await client.get("/api/overview")).json()
-    assert data["sobres_periodo"]["mes"] == "2026-07"  # último mes con datos
+    data = (await client.get("/api/overview?desde=2026-07-01&hasta=2026-07-31")).json()
+    assert data["sobres_periodo"]["mes"] == "2026-07"
     familia = next(s for s in data["sobres"] if s["nombre"] == "familia")
     # El tope es el del mes; el arrastre va aparte (margen extra), no se suma al tope.
     assert familia["asignado"] == 100.0
@@ -656,7 +663,7 @@ async def test_categorias_siguen_el_periodo(client: httpx.AsyncClient) -> None:
     await _mov(client, "ingreso", 1000, "2026-07-05", fuente_ingreso="trabajo")
     await _mov(client, "gasto", 30, "2026-07-10", sobre="familia")
 
-    julio = (await client.get("/api/overview")).json()["sobres"]
+    julio = (await client.get("/api/overview?desde=2026-07-01&hasta=2026-07-31")).json()["sobres"]
     otro = (await client.get("/api/overview?desde=2026-06-01&hasta=2026-06-30")).json()["sobres"]
     familia_julio = next(s for s in julio if s["nombre"] == "familia")
     familia_junio = next(s for s in otro if s["nombre"] == "familia")
@@ -674,7 +681,7 @@ async def test_arrastre_negativo_y_semaforo_rojo(client: httpx.AsyncClient) -> N
     # Julio sin ingresos: 10% de 0 = 0 asignado, así que el sobre queda en −15.
     await _mov(client, "gasto", 10, "2026-07-10", sobre="familia")
 
-    data = (await client.get("/api/overview")).json()
+    data = (await client.get("/api/overview?desde=2026-07-01&hasta=2026-07-31")).json()
     familia = next(s for s in data["sobres"] if s["nombre"] == "familia")
     assert familia["asignado"] == 0.0
     assert familia["arrastre"] == -15.0
@@ -693,7 +700,7 @@ async def test_arrastre_actua_de_colchon_en_el_semaforo(client: httpx.AsyncClien
     await _mov(client, "gasto", 20, "2026-07-10", sobre="familia")
 
     familia = next(
-        s for s in (await client.get("/api/overview")).json()["sobres"]
+        s for s in (await client.get("/api/overview?desde=2026-07-01&hasta=2026-07-31")).json()["sobres"]
         if s["nombre"] == "familia"
     )
     assert (familia["asignado"], familia["arrastre"], familia["gastado"]) == (0.0, 90.0, 20.0)
@@ -708,7 +715,7 @@ async def test_sin_gasto_en_el_mes_nunca_es_rojo(client: httpx.AsyncClient) -> N
     await _mov(client, "gasto", 5, "2026-07-10", sobre="personal")  # julio, otra categoría
 
     familia = next(
-        s for s in (await client.get("/api/overview")).json()["sobres"]
+        s for s in (await client.get("/api/overview?desde=2026-07-01&hasta=2026-07-31")).json()["sobres"]
         if s["nombre"] == "familia"
     )
     assert (familia["gastado"], familia["arrastre"]) == (0.0, -15.0)
@@ -722,7 +729,7 @@ async def test_arrastre_en_sobre_de_tope_fijo(client: httpx.AsyncClient) -> None
     await _mov(client, "gasto", 10, "2026-06-20", sobre="transporte")
 
     await _mov(client, "gasto", 5, "2026-07-10", sobre="transporte")
-    data = (await client.get("/api/overview")).json()
+    data = (await client.get("/api/overview?desde=2026-07-01&hasta=2026-07-31")).json()
     transporte = next(s for s in data["sobres"] if s["nombre"] == "transporte")
     assert transporte["asignado"] == 60.0
     assert transporte["arrastre"] == 50.0
@@ -742,7 +749,7 @@ async def test_prestado_total_suma_todo_el_historico(client: httpx.AsyncClient) 
         client, "ingreso", 10, "2026-09-02", fuente_ingreso="prestamo", descripcion="billy"
     )
 
-    data = (await client.get("/api/overview")).json()
+    data = (await client.get("/api/overview?desde=2026-09-01&hasta=2026-09-30")).json()
     assert data["kpis"]["prestado"] == 2.0
     assert data["kpis"]["deuda"] == 0.0
     assert data["kpis"]["ingreso_mes"] == 0.0
@@ -818,7 +825,10 @@ async def test_pago_mayor_a_deuda_se_bloquea(client: httpx.AsyncClient) -> None:
     assert (await client.get("/api/overview")).json()["kpis"]["prestado"] == 5.0
 
 
-async def test_prestamo_no_define_ultimo_mes_del_resumen(client: httpx.AsyncClient) -> None:
+async def test_prestamo_no_define_mes_actual_del_resumen(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("brujula.web.overview.today", lambda: date(2026, 8, 26))
     await _login(client)
     await _mov(
         client, "ingreso", 100, "2026-08-05", fuente_ingreso="trabajo", descripcion="Sueldo"
@@ -921,7 +931,7 @@ async def test_transferencia_cargos_solo_debitan_origen(client: httpx.AsyncClien
     accounts = {a["id"]: a["saldo"] for a in (await client.get("/api/cuentas")).json()["items"]}
     assert accounts[1] == -21.5
     assert accounts[4] == 20
-    overview = (await client.get("/api/overview")).json()
+    overview = (await client.get("/api/overview?desde=2026-10-01&hasta=2026-10-31")).json()
     assert overview["kpis"]["gasto_mes"] == 1.5
     assert overview["kpis"]["ingreso_mes"] == 0
     # Editar usa el mismo registro y también elimina los cargos anteriores.
@@ -946,7 +956,7 @@ async def test_ingreso_comisiones_uglycash(client: httpx.AsyncClient) -> None:
         invalid = await client.post("/api/movimientos",
                                     json={**payload, "proveedor_comision": provider})
         assert invalid.status_code == 422
-    overview = (await client.get("/api/overview")).json()
+    overview = (await client.get("/api/overview?desde=2026-10-01&hasta=2026-10-31")).json()
     assert overview["kpis"]["ingreso_mes"] == 5
 
 
@@ -1131,6 +1141,7 @@ async def test_telegram_agente_audio_botones_registro_y_reporte(
     await _login(client)
     assert (await client.post("/api/categorias", json={"nombre": "Playzone"})).status_code == 201
     path = tmp_path / "usage.jsonl"
+    history_path = tmp_path / "history.json"
     prompt: dict[str, Any] = {}
     model_requests: list[dict[str, Any]] = []
     next_id = 0
@@ -1231,7 +1242,7 @@ async def test_telegram_agente_audio_botones_registro_y_reporte(
     async with httpx.AsyncClient(transport=httpx.MockTransport(service)) as transport:
         api = TelegramAPI(transport, "1:mock")
         agent = AgentAPI(transport, "test", "test", path)
-        bot = MovementBot(api, 42, agent)
+        bot = MovementBot(api, 42, agent, history_path)
 
         async def message(text: str, author: int = 42) -> None:
             await bot.handle({"message": {"from": {"id": author}, "chat": chat, "text": text}})
@@ -1267,9 +1278,15 @@ async def test_telegram_agente_audio_botones_registro_y_reporte(
         assert "¿Guardo los movimientos con las fechas indicadas?" in prompt["text"]
         receipt = await press("Sí, guardar")
         await bot.handle(receipt)
-        await MovementBot(api, 42, agent).handle(receipt)
+        await MovementBot(api, 42, agent, history_path).handle(receipt)
         assert bot.history == []
         assert "5 movimientos guardados" in prompt["text"]
+        restarted_bot = MovementBot(api, 42, agent, history_path)
+        await restarted_bot.handle({"message": {"from": {"id": 42}, "chat": chat,
+                                                "text": "/historial"}})
+        assert "Tu audio (transcripción): La nota de voz del gasto" in prompt["text"]
+        assert "Cambiar fecha" in prompt["text"] and "5 movimientos guardados" in prompt["text"]
+        assert history_path.stat().st_mode & 0o777 == 0o600
         entries = (await client.get("/api/movimientos")).json()
         assert len(entries) == 4
         assert any(item["descripcion"] == person for item in entries)
@@ -1314,3 +1331,11 @@ async def test_telegram_agente_audio_botones_registro_y_reporte(
         assert sorted(
             (item["categoria"], item["monto"]) for item in updated if item not in entries
         ) == [("familia", 6.55), ("playzone", 1.0)]
+
+        await message(original_purchase)
+        await message("sí")
+        await message("/historial")
+        assert "Conversación 2" in prompt["text"]
+        assert split_purchase in prompt["text"]
+        assert "La nota de voz del gasto" not in history_path.read_text()
+        assert len(json.loads(history_path.read_text())["conversations"]) == 2

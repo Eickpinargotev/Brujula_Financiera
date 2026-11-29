@@ -150,10 +150,10 @@ src/brujula/
     mes / por día / todo),
     General (preferencias en `localStorage`) y Cuenta. Los parámetros financieros
     (`parameters`) ya **no** se editan en la UI; la API `/api/parametros` sigue viva.
-  - **Resumen por periodo:** arranca en el **último mes CON datos** (no el mes en curso) y
-    admite último día, todo el histórico o rango personalizado. El calendario deja marcar
-    **cualquier día entre el primer movimiento y hoy**; los que tienen movimientos llevan
-    un punto (`GET /api/dias`). Los topes fijos se escalan por el nº de meses del rango.
+  - **Resumen, Movimientos y Reportes** usan el mes calendario actual según la fecha
+    local de Brújula. El selector conserva los atajos de último día, todo el histórico
+    y rangos personalizados. Los días con movimientos llevan un punto
+    (`GET /api/dias`). Los topes fijos se escalan por el nº de meses del rango.
   - **Categorías sigue el rango elegido en Resumen**. Gastado usa solo las fechas
     seleccionadas; asignaciones se suman mes a mes con los ingresos del rango y un
     tope fijo por cada mes calendario incluido (sin prorrateo diario). El arrastre
@@ -161,11 +161,8 @@ src/brujula/
     **no se suma al tope**, solo actúa como colchón para el semáforo. Sin gasto en el
     periodo nunca hay rojo. La cabecera muestra el rango y el corte del arrastre.
     Ver `docs/finance-model.md` §2. `envelopes.arrastre` permanece como legado.
-  - **Presets del periodo:** Mes pasado · Último mes · Todo · Personalizado (en ese orden).
   - **KPIs:** Ingreso · Gasto · **Balance** (ingreso − gasto, con `prestado` histórico como
     nota) · Tasa de ahorro (balance / ingreso). La tarjeta de Insights se quitó (29/07/2026).
-  - **Movimientos** abre por defecto en el mes calendario actual según la fecha local de
-    Brújula. El selector conserva el acceso a otros meses con movimientos.
   - `static_v` (cache-busting de CSS/JS): en producción es el sello del arranque; en
     desarrollo es el mtime más reciente de `web/static/`, para que editar CSS/JS se vea
     al recargar sin reiniciar el contenedor.

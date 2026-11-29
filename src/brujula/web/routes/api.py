@@ -20,7 +20,7 @@ from brujula.db import repository as repo
 from brujula.db.models import Movimiento, Transfer
 from brujula.db.versions import record_version
 from brujula.domain import loans
-from brujula.domain.dates import today
+from brujula.domain.dates import month_bounds, today
 from brujula.services import movements
 from brujula.services.movement_inputs import MovimientoIn, TransferenciaIn
 from brujula.web import overview as overview_mod
@@ -117,7 +117,7 @@ def _validar_rango(desde: date | None, hasta: date | None) -> None:
 async def overview(
     session: SessionDep, desde: date | None = None, hasta: date | None = None
 ) -> dict[str, object]:
-    """Estado del dashboard para un periodo. Sin rango: el último mes CON datos."""
+    """Estado del dashboard para un periodo. Sin rango: el mes calendario actual."""
     _validar_rango(desde, hasta)
     return await overview_mod.build_overview(session, desde=desde, hasta=hasta)
 
@@ -128,10 +128,14 @@ async def dias(session: SessionDep) -> dict[str, object]:
     filas = await repo.dias_con_datos(session)
     primero_contable = await repo.primera_fecha(session)
     ultimo_contable = await repo.ultima_fecha(session)
+    local_day = today()
+    start, end = month_bounds(local_day)
     meses: dict[str, int] = {}
     for f, n in filas:
         meses[f.strftime("%Y-%m")] = meses.get(f.strftime("%Y-%m"), 0) + n
     return {
+        "hoy": local_day.isoformat(),
+        "mes_actual": {"desde": start.isoformat(), "hasta": end.isoformat()},
         "dias": [{"fecha": f.isoformat(), "movimientos": n} for f, n in filas],
         "meses": [{"periodo": p, "movimientos": n} for p, n in sorted(meses.items())],
         "primero": filas[0][0].isoformat() if filas else None,

@@ -21,7 +21,7 @@ from brujula.db import repository as repo
 from brujula.db.models import Goal
 from brujula.domain import budget, finance, forecast, loans
 from brujula.domain import goals as goals_dom
-from brujula.domain.dates import today
+from brujula.domain.dates import month_bounds, today
 
 HISTORY_MONTHS = 6
 PROJECTION_MONTHS = 12
@@ -178,23 +178,11 @@ def _target_date(g: Goal, birth: date) -> date | None:
     return None
 
 
-def _fin_de_mes(d: date) -> date:
-    fin: date = d.replace(day=1) + relativedelta(months=1, days=-1)
-    return fin
-
-
 def _meses_en_rango(desde: date, hasta: date) -> int:
     """Cuántos meses calendario toca el rango (mínimo 1). Escala los topes fijos."""
     rd = relativedelta(hasta.replace(day=1), desde.replace(day=1))
     meses: int = rd.years * 12 + rd.months + 1
     return max(meses, 1)
-
-
-async def _periodo_por_defecto(session: AsyncSession, hoy: date) -> tuple[date, date]:
-    """Último mes CON DATOS (si no hay movimientos, el mes en curso)."""
-    ultimo = await repo.ultima_fecha(session)
-    ref = ultimo or hoy
-    return ref.replace(day=1), _fin_de_mes(ref)
 
 
 async def build_overview(
@@ -203,14 +191,12 @@ async def build_overview(
     desde: date | None = None,
     hasta: date | None = None,
 ) -> dict[str, Any]:
-    """Estado completo del dashboard para un periodo (por defecto, el último mes con datos)."""
+    """Estado del dashboard para el periodo indicado o el mes calendario actual."""
     hoy = hoy or today()
     if desde is None or hasta is None:
-        desde, hasta = await _periodo_por_defecto(session, hoy)
+        desde, hasta = month_bounds(hoy)
     n_meses = _meses_en_rango(desde, hasta)
-    un_mes_exacto = (
-        n_meses == 1 and desde.day == 1 and hasta == _fin_de_mes(hasta)
-    )
+    un_mes_exacto = (desde, hasta) == month_bounds(desde)
     params = await repo.parametros(session)
 
     base_salary = _num(params, "base_salary", 1600.0)

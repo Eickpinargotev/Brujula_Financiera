@@ -66,9 +66,12 @@ El [prompt editable](src/brujula/integrations/telegram-agent.md) se lee en cada
 consulta. El bot usa GPT-6 Luna con razonamiento desactivado y Scribe v2 para
 audio. Telegram aloja el mensaje original, ElevenLabs recibe el archivo de audio
 y OpenAI recibe el texto o transcripción y el catálogo necesario. Las respuestas
-se solicitan con `store=false`. Brújula guarda el contexto en memoria hasta el
-registro, la cancelación o el vencimiento de la conversación. El contenedor
-debe estar activo y conectado.
+se solicitan con `store=false`. El contexto de trabajo se limpia al guardar,
+cancelar o vencer la conversación. Al guardar, Brújula conserva las dos últimas
+conversaciones confirmadas, con sus mensajes y transcripciones, en
+`data/telegram-history.json` dentro del volumen privado. `/historial` las muestra
+en el chat autorizado sin consultar a OpenAI. Cada conversación nueva empieza
+con el contexto limpio.
 
 `/uso` muestra el total estimado de OpenAI y ElevenLabs para este mes.
 Usa `/uso mes pasado`, `/uso octubre` o `/uso 2026-10` para otro período.

@@ -28,7 +28,9 @@ function makePeriodPicker({ getRange, getPreset, getDays, onApply }) {
   }
 
   function close() { dialog.close(); anchor?.focus(); }
-  function apply(value) { if (validRange(value)) { close(); onApply(context, value); } }
+  function apply(value) {
+    if (value.preset === "mes_actual" || validRange(value)) { close(); onApply(context, value); }
+  }
   function calendar(y, m) {
     const first = (new Date(y, m, 1).getDay() + 6) % 7;
     const days = getDays();
@@ -48,10 +50,10 @@ function makePeriodPicker({ getRange, getPreset, getDays, onApply }) {
   }
   function render(focusKey) {
     const lastDay = getPreset(context, "dia");
-    const lastMonth = getPreset(context, "mes");
+    const currentMonth = getPreset(context, "mes_actual").desde;
     const nextKey = historyMonths[historyMonths.indexOf(monthKey()) + 1];
     const next = nextKey ? new Date(nextKey + "-01T12:00:00") : null;
-    const summary = !historyDays.length ? "Sin historial" : draft.desde ? (draft.hasta
+    const summary = draft.desde ? (draft.hasta
       ? (draft.desde === draft.hasta ? format(draft.desde) : `${format(draft.desde)} → ${format(draft.hasta)}`)
       : `${format(draft.desde)} → Elige el final`) : "Elige una fecha";
     const help = mode === "month" ? "Solo se muestran meses con movimientos."
@@ -62,9 +64,9 @@ function makePeriodPicker({ getRange, getPreset, getDays, onApply }) {
       <button type="button" class="btn btn-ghost btn-sm" data-action="close" aria-label="Cerrar selector de periodo">×</button></header>
       <div class="period-layout"><aside class="period-shortcuts" aria-label="Atajos de periodo"><span class="range-title muted">Acceso rápido</span>
         <button type="button" data-preset="dia"${historyDays.length ? "" : " disabled"}><b>Último día</b><small>${historyDays.length ? format(lastDay.desde) : "Sin historial"}</small></button>
-        <button type="button" data-preset="mes"${historyDays.length ? "" : " disabled"}><b>Último mes</b><small>${historyDays.length ? months[+lastMonth.desde.slice(5, 7) - 1] + " " + lastMonth.desde.slice(0, 4) : "Sin historial"}</small></button>
+        <button type="button" data-preset="mes_actual"><b>Mes actual</b><small>${months[+currentMonth.slice(5, 7) - 1]} ${currentMonth.slice(0, 4)}</small></button>
         <button type="button" data-preset="todo"${historyDays.length ? "" : " disabled"}><b>Todo el historial</b></button>
-        <p>Los atajos usan las fechas más recientes con movimientos.</p></aside>
+        </aside>
       <div class="period-main"><div class="seg seg-sm period-modes" role="group" aria-label="Seleccionar por">
         ${[["month", "Mes"], ["day", "Día"], ["range", "Rango"]].map(([key, label]) => `<button type="button" class="seg-btn${mode === key ? " active" : ""}" data-mode="${key}" aria-pressed="${mode === key}">${label}</button>`).join("")}</div>
       ${historyDays.length ? `<div class="period-navigation"><button type="button" class="cal-nav" data-nav="-1"${moveTarget(-1) === undefined ? " disabled" : ""} aria-label="${mode === "month" ? "Año" : "Mes"} anterior">‹</button>
@@ -148,7 +150,7 @@ function makePeriodPicker({ getRange, getPreset, getDays, onApply }) {
       historyMonths = [...new Set(historyDays.map(day => day.slice(0, 7)))];
       historyYears = [...new Set(historyMonths.map(value => Number(value.slice(0, 4))))];
       draft = { ...getRange(pfx) };
-      if (!draft.desde) Object.assign(draft, getPreset(pfx, "mes"));
+      if (!draft.desde) Object.assign(draft, getPreset(pfx, "mes_actual"));
       year = Number(draft.desde.slice(0, 4)); month = Number(draft.desde.slice(5, 7)) - 1;
       mode = draft.desde === draft.hasta ? "day"
         : draft.desde === iso(year, month) && draft.hasta === monthEnd(year, month) ? "month" : "range";
