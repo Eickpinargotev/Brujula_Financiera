@@ -1150,6 +1150,8 @@ async def test_telegram_agente_audio_botones_registro_y_reporte(
     date_correction = "Solo la transferencia fue ayer."
     original_purchase = "Registra 7,55 en familia desde Banco Guayaquil."
     split_purchase = "Mejor separa 6,55 en familia y 1 en Playzone."
+    two_incomes = "Registra un ingreso de 10 y otro de 20 por trabajo en Banco Guayaquil."
+    omit_on_retry = False
     chat = {"type": "private", "id": 42}
     person = "NOMBRE CONTRAPARTE DE PRUEBA"
 
@@ -1186,7 +1188,20 @@ async def test_telegram_agente_audio_botones_registro_y_reporte(
         last = body["input"][-1]
         user_text = last.get("content")
         base = {"fecha": date_text, "account_id": 1, "descripcion": "Almuerzo"}
-        if user_text == "La nota de voz del gasto":
+        if body["tool_choice"] == {"type": "function", "name": "revisar_movimientos"}:
+            assert body["parallel_tool_calls"] is False
+            paired = any(item.get("content") == two_incomes for item in body["input"])
+            missing = ["Falta el segundo ingreso de $20."] if paired and "$20,00" not in user_text else []
+            output = [call("revisar_movimientos", diferencias=missing)]
+        elif user_text == two_incomes or (
+            last["role"] == "developer" and "Falta el segundo ingreso" in user_text
+        ):
+            output = [call("agregar_ingreso", **{**base, "monto": "10",
+                           "fuente_ingreso": "trabajo", "descripcion": "Primer ingreso"})]
+            if last["role"] == "developer" and not omit_on_retry:
+                output.append(call("agregar_ingreso", **{**base, "monto": "20",
+                                   "fuente_ingreso": "trabajo", "descripcion": "Segundo ingreso"}))
+        elif user_text == "La nota de voz del gasto":
             output = [call("enviar_botones", pregunta="¿Qué cuenta usaste?",
                            opciones=["Banco Guayaquil", "Banco Pichincha"])]
         elif user_text in ("Elijo Banco Guayaquil", date_correction):
@@ -1303,13 +1318,13 @@ async def test_telegram_agente_audio_botones_registro_y_reporte(
         assert "Las partidas suman $8,00" in prompt["text"]
         assert "reply_markup" not in prompt
         await message("/uso")
-        assert "5 solicitudes" in prompt["text"] and "7 s" in prompt["text"]
+        assert "7 solicitudes" in prompt["text"] and "7 s" in prompt["text"]
         assert "12 créditos" in prompt["text"]
         assert "Total estimado" in prompt["text"]
         await message("/uso 2000-10")
         assert "octubre de 2000" in prompt["text"]
         assert "Sin consumo registrado" in prompt["text"]
-        assert len(model_requests) == 5
+        assert len(model_requests) == 7
         assert "fake-telegram-voice" not in path.read_text()
         assert person not in path.read_text()
 
@@ -1339,3 +1354,20 @@ async def test_telegram_agente_audio_botones_registro_y_reporte(
         assert split_purchase in prompt["text"]
         assert "La nota de voz del gasto" not in history_path.read_text()
         assert len(json.loads(history_path.read_text())["conversations"]) == 2
+
+        before = (await client.get("/api/movimientos")).json()
+        omit_on_retry = True
+        await message(two_incomes)
+        assert "Falta el segundo ingreso" in prompt["text"] and "reply_markup" not in prompt
+        await message("sí")
+        assert (await client.get("/api/movimientos")).json() == before
+        await message("/cancelar")
+        omit_on_retry = False
+        await message(two_incomes)
+        assert "Primer ingreso" in prompt["text"] and "Segundo ingreso" in prompt["text"]
+        assert "$10,00" in prompt["text"] and "$20,00" in prompt["text"]
+        assert (await client.get("/api/movimientos")).json() == before
+        await press("Sí, guardar")
+        assert "2 movimientos guardados" in prompt["text"]
+        after = (await client.get("/api/movimientos")).json()
+        assert sorted(row["monto"] for row in after if row not in before) == [10, 20]

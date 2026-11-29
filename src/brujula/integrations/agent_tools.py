@@ -23,6 +23,7 @@ from brujula.services.movement_inputs import MovimientoIn, TransferenciaIn
 Payload = MovimientoIn | TransferenciaIn
 REPORT = "reporte_gastos"
 BUTTONS = "enviar_botones"
+REVIEW = "revisar_movimientos"
 KINDS = {
     "agregar_gasto": "gasto",
     "agregar_transferencia": "transferencia",
@@ -44,6 +45,17 @@ def object_schema(fields: dict[str, Any]) -> dict[str, Any]:
 def tool(name: str, description: str, fields: dict[str, Any]) -> dict[str, Any]:
     return {"type": "function", "name": name, "description": description, "strict": True,
             "parameters": object_schema(fields)}
+
+
+REVIEW_TOOL = tool(REVIEW, "Compara el resumen con todo el pedido y sus correcciones.", {
+    "diferencias": {
+        "type": "array", "items": {"type": "string"},
+        "description": (
+            "Una frase por operación omitida, sobrante o distinta de lo solicitado. "
+            "Lista vacía si el resumen cubre el pedido completo."
+        ),
+    },
+})
 
 
 BASE = {

@@ -188,36 +188,49 @@ class MovementBot:
     async def process(
         self, current: agent_tools.Catalog, messages: list[dict[str, Any]]
     ) -> str:
-        output = await self.agent.respond(current.context(), messages)
-        calls = [
-            (item["name"], json.loads(item["arguments"]))
-            for item in output if item["type"] == "function_call"
-        ]
-        for name, args in calls:
-            if name == agent_tools.BUTTONS:
-                return self.ask_with_buttons(args)
-        if len(calls) == 1 and calls[0][0] == agent_tools.REPORT:
-            return await agent_tools.report(calls[0][1])
-        if calls:
+        context = current.context()
+        draft_context = messages
+        differences: list[str] = []
+        for _ in range(2):
+            output = await self.agent.respond(context, draft_context)
+            calls = [
+                (item["name"], json.loads(item["arguments"]))
+                for item in output if item["type"] == "function_call"
+            ]
+            for name, args in calls:
+                if name == agent_tools.BUTTONS:
+                    return self.ask_with_buttons(args)
+            if len(calls) == 1 and calls[0][0] == agent_tools.REPORT:
+                return await agent_tools.report(calls[0][1])
+            if not calls:
+                response = "\n".join(
+                    content["text"] for item in output if item["type"] == "message"
+                    for content in item["content"] if content["type"] == "output_text"
+                ).strip()
+                return response or "No pude interpretar el pedido. ¿Puedes reformularlo?"
             if any(name not in agent_tools.KINDS for name, _ in calls):
                 return "Pídeme el reporte y los registros en mensajes separados."
-            # Solo un lote completo y validado puede sustituir el resumen anterior.
-            self.pending = agent_tools.prepare(calls, current)
-            if all(entry.fecha == current.day for entry in self.pending):
-                date_text = f"hoy ({current.day:%d/%m/%Y})"
-                question = (
-                    f"¿Lo guardo con fecha de {date_text}?" if len(self.pending) == 1
-                    else f"¿Guardo todos los movimientos con fecha de {date_text}?"
-                )
-            else:
-                question = "¿Guardo los movimientos con las fechas indicadas?"
-            return agent_tools.preview(self.pending, current) + "\n\n" + question
+            batch = agent_tools.prepare(calls, current)
+            summary = agent_tools.preview(batch, current)
+            differences = await self.agent.review(context, messages, summary)
+            if not differences:
+                self.pending = batch
+                return summary + "\n\n" + self.confirmation_question(current)
+            draft_context = [*messages, {"role": "developer", "content": (
+                "Corrige las diferencias detectadas y prepara de nuevo el pedido completo, "
+                "incluidos los movimientos ya presentes. Pregunta si falta algún dato.\n"
+                + json.dumps(differences, ensure_ascii=False)
+            )}]
+        detail = "\n".join(f"• {item}" for item in differences)
+        return f"Aún hay diferencias en el resumen:\n{detail}\n\n¿Puedes aclararlas?"
 
-        response = "\n".join(
-            content["text"] for item in output if item["type"] == "message"
-            for content in item["content"] if content["type"] == "output_text"
-        ).strip()
-        return response or "No pude interpretar el pedido. ¿Puedes reformularlo?"
+    def confirmation_question(self, current: agent_tools.Catalog) -> str:
+        if any(entry.fecha != current.day for entry in self.pending):
+            return "¿Guardo los movimientos con las fechas indicadas?"
+        date_text = f"hoy ({current.day:%d/%m/%Y})"
+        if len(self.pending) == 1:
+            return f"¿Lo guardo con fecha de {date_text}?"
+        return f"¿Guardo todos los movimientos con fecha de {date_text}?"
 
     def ask_with_buttons(self, args: dict[str, Any]) -> str:
         question = args["pregunta"].strip()
