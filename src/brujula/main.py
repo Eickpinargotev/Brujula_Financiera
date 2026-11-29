@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
@@ -14,6 +15,9 @@ from brujula.config.settings import get_settings
 from brujula.core.logging import configure_logging
 from brujula.db.bootstrap import bootstrap_database
 from brujula.db.engine import get_engine
+from brujula.db.writes import BackupError
+from brujula.integrations.telegram import run_telegram
+from brujula.services.movements import MovementError
 from brujula.web.app import register_web
 
 settings = get_settings()
@@ -35,7 +39,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Crea las tablas y siembra parámetros/metas/sobres iniciales.
     await bootstrap_database(settings)
 
-    yield
+    bot = asyncio.create_task(run_telegram(settings))
+    try:
+        yield
+    finally:
+        bot.cancel()
+        with suppress(asyncio.CancelledError):
+            await bot
 
 
 # docs/openapi deshabilitados: no exponer el esquema de la API.
@@ -69,6 +79,16 @@ async def security_and_cache_headers(
     else:
         response.headers.setdefault("Cache-Control", "no-store")
     return response
+
+
+@app.exception_handler(MovementError)
+async def invalid_movement(_request: Request, exc: MovementError) -> JSONResponse:
+    return JSONResponse(status_code=422, content={"detail": str(exc)})
+
+
+@app.exception_handler(BackupError)
+async def failed_backup(_request: Request, exc: BackupError) -> JSONResponse:
+    return JSONResponse(status_code=503, content={"detail": str(exc)})
 
 
 @app.exception_handler(Exception)

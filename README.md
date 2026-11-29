@@ -3,8 +3,8 @@
 Dashboard financiero personal para registrar ingresos, gastos y transferencias, saber
 dónde está tu dinero y seguir tus metas con proyecciones en tiempo real.
 
-> Proyecto **single-user**, **local-first** y **contenerizado**. Nada de tus datos
-> financieros sale de tu infraestructura.
+> Proyecto **single-user**, **local-first** y **contenerizado**. La base financiera
+> se guarda en tu infraestructura. El bot opcional usa Telegram, OpenAI y ElevenLabs.
 
 ---
 
@@ -49,6 +49,36 @@ desarrollo/despliegue en [`CLAUDE.md`](CLAUDE.md).
 Comandos útiles en el [`Makefile`](Makefile) (`make logs`, `make sh`, `make down`,
 `make test`, `make lint`).
 
+## Registrar por Telegram
+
+Configura `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALLOWED_CHAT_ID`, `OPENAI_API_KEY` y
+`ELEVENLABS_API_KEY` en el `.env` local. Docker aplica cambios de variables al
+recrear el contenedor con `docker compose up -d brujula`.
+
+Abre tu bot y toca **Iniciar**. Mándale un texto o una nota de voz con el gasto,
+ingreso, préstamo o transferencia. Puede preguntar por los datos que falten y
+mostrar opciones con botones. Si omites la fecha, propone hoy en el resumen.
+Toca **Sí, guardar**, responde «sí» o usa **Cambiar fecha** para corregir el día
+de todos o de alguno. También puedes pedir «¿Cuánto gasté este mes por categoría?».
+`/cancelar` reinicia la conversación.
+
+El [prompt editable](src/brujula/integrations/telegram-agent.md) se lee en cada
+consulta. El bot usa GPT-6 Luna con razonamiento desactivado y Scribe v2 para
+audio. Telegram aloja el mensaje original, ElevenLabs recibe el archivo de audio
+y OpenAI recibe el texto o transcripción y el catálogo necesario. Las respuestas
+se solicitan con `store=false`. Brújula guarda el contexto en memoria hasta el
+registro, la cancelación o el vencimiento de la conversación. El contenedor
+debe estar activo y conectado.
+
+`/uso` muestra el total estimado de OpenAI y ElevenLabs para este mes.
+Usa `/uso mes pasado`, `/uso octubre` o `/uso 2026-10` para otro período.
+El comando lee `data/telegram-api-usage.jsonl` y responde sin llamar al modelo
+ni al servicio de transcripción. Los datos guardados incluyen identificadores,
+contadores y el estimado de OpenAI por solicitud, sin texto ni transcripciones.
+Para ElevenLabs se usa la duración registrada y la tarifa pública de Scribe
+como referencia. El informe cubre las llamadas de este bot desde que se
+empezaron a registrar y la factura puede variar según el plan y los créditos.
+
 ## 🔐 Seguridad
 
 - El dashboard pide **una contraseña** y no muestra tu nombre.
@@ -76,3 +106,27 @@ REPO_URL = https://github.com/Eickpinargotev/Brujula_Financiera.git
 ## 📄 Licencia
 
 Uso personal. Privado.
+
+## Comisiones e impuestos
+
+- En gastos y transferencias, activa **Comisiones o impuestos** y escribe los cobros
+  adicionales en dólares. Elige **Comisión** o **Impuesto** e indica su monto. Cambiar la
+  selección reclasifica el mismo cobro sin duplicarlo. Si un registro anterior ya tiene
+  ambos cargos, se conservan y cada pestaña muestra su importe para editarlos.
+  El monto base no los incluye; el formulario muestra el total.
+  En una transferencia, el destino recibe el monto base y el origen paga los cargos.
+- Puedes editar un movimiento anterior para añadir, corregir o quitar cargos.
+- En ingresos, selecciona **comisiones** y su origen **UglyCash**. La cuenta de destino
+  es independiente del origen de la ganancia.
+- Para prestar $15 y cobrar $5, registra un gasto de categoría **prestamo**, capital $15
+  y comisión por ganar $5. Quedarán $20 por cobrar, sin reconocer ganancia anticipada.
+  Al recibir el pago, registra un ingreso **prestamo** con capital $15 y comisión
+  cobrada $5: ingresan $20 a la cuenta y solo $5 cuentan como ganancia. Si cobras la
+  comisión después del capital, puedes registrar capital $0 y comisión cobrada $5.
+
+En escritorio, el formulario ocupa una columna compacta; el listado aprovecha el resto
+de la pantalla. El total y el botón Registrar permanecen visibles aunque sea necesario
+desplazarse por los campos del formulario.
+
+La actualización agrega columnas con valor cero y conserva los importes históricos.
+Al iniciar, la aplicación crea su respaldo habitual **antes** de migrar la base.

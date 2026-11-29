@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Variables que DEBEN estar presentes en producción (si falta una, no se inicia).
@@ -37,6 +38,12 @@ class Settings(BaseSettings):
     # --- Dashboard (seguridad) ---
     dashboard_password: str = ""
     session_secret: str = ""
+
+    # --- Bot opcional ---
+    telegram_bot_token: SecretStr = SecretStr("")
+    telegram_allowed_chat_id: str = ""
+    openai_api_key: SecretStr = SecretStr("")
+    elevenlabs_api_key: SecretStr = SecretStr("")
 
     # --- Base de datos ---
     database_url: str = "sqlite+aiosqlite:////data/brujula.db"

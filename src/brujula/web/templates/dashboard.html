@@ -140,10 +140,11 @@
         <div class="grid-mov">
           <div class="card form-card">
             <div class="card-head">
-              <h2 id="mov-form-title">Agregar</h2>
+              <h2 id="mov-form-title">Agregar gasto</h2>
               <button type="button" class="btn btn-ghost btn-sm" id="mov-cancel-edit" hidden>Cancelar</button>
             </div>
             <form id="mov-form" class="mov-form" autocomplete="off">
+              <div class="movement-fields">
               <div class="seg" id="tipo-seg">
                 <button type="button" class="seg-btn active" data-tipo="gasto">Gasto</button>
                 <button type="button" class="seg-btn" data-tipo="ingreso">Ingreso</button>
@@ -152,8 +153,8 @@
               <input type="hidden" name="tipo" id="f-tipo" value="gasto" />
 
               <label class="field">
-                <span>Monto</span>
-                <input type="number" step="0.01" min="0.01" name="monto" id="f-monto" required placeholder="0.00" />
+                <span id="f-monto-label">Monto sin cargos</span>
+                <span class="money-input"><span aria-hidden="true">$</span><input type="number" step="0.01" min="0.01" name="monto" id="f-monto" required placeholder="0.00" /></span>
               </label>
               <label class="field">
                 <span>Fecha</span>
@@ -161,8 +162,8 @@
               </label>
               <label class="field full">
                 <span id="f-desc-label">Descripción</span>
-                <input type="text" name="descripcion" id="f-desc" required maxlength="200" placeholder="Ej. mercado, sueldo…" />
-                <small class="field-help" id="loan-help" hidden>Usa siempre el mismo nombre. Se conciliará con los préstamos más antiguos primero.</small>
+                <input type="text" name="descripcion" id="f-desc" required maxlength="{{ max_movement_description }}" placeholder="Ej. mercado, sueldo…" />
+                <small class="field-help" id="loan-help" hidden>Los abonos se asocian por el nombre de la persona.</small>
               </label>
 
               <label class="field full movement-account">
@@ -171,16 +172,16 @@
               </label>
 
               <div class="field full transfer-only" hidden>
-                <span>Cuenta de origen</span>
+                <label for="f-transfer-source">Cuenta de origen</label>
                 <select id="f-transfer-source"></select>
               </div>
               <div class="field full transfer-only" hidden>
-                <span>Cuenta de destino</span>
+                <label for="f-transfer-destination">Cuenta de destino</label>
                 <select id="f-transfer-destination"></select>
               </div>
 
               <div class="field full gasto-only">
-                <span>Categoría</span>
+                <label for="f-categoria">Categoría</label>
                 <div class="with-add">
                   <select name="categoria" id="f-categoria"></select>
                   <button type="button" class="add-btn" id="btn-add-cat"
@@ -193,7 +194,7 @@
                 </div>
               </div>
               <div class="field full ingreso-only" hidden>
-                <span>Categoría</span>
+                <label for="f-fuente">Categoría</label>
                 <div class="with-add">
                   <select name="fuente_ingreso" id="f-fuente"></select>
                   <button type="button" class="add-btn" id="btn-add-fuente"
@@ -206,8 +207,55 @@
                 </div>
               </div>
 
+              <label class="field full" id="commission-provider" hidden>
+                <span>Origen de la comisión</span>
+                <select id="f-commission-provider"><option value="UglyCash">UglyCash</option></select>
+              </label>
+
+              <section class="charges-panel full" id="charges-panel" aria-labelledby="charges-title">
+                <div class="charges-head">
+                  <span class="charges-title" id="charges-title">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M20 13 11 22 2 13V3h10l8 8a1.4 1.4 0 0 1 0 2Z" transform="translate(1 -1) scale(.9)"/><circle cx="7" cy="7" r="1.5"/></svg>
+                    Comisiones o impuestos
+                  </span>
+                  <label class="charges-switch">
+                    <input type="checkbox" role="switch" id="f-charges-enabled" aria-labelledby="charges-title" aria-controls="charges-fields" />
+                    <span class="charges-switch-track" aria-hidden="true"></span>
+                  </label>
+                </div>
+                <div id="charges-fields" class="charges-fields" hidden>
+                  <div class="charge-tabs" role="tablist" aria-label="Clase de cobro adicional">
+                    <button type="button" role="tab" class="charge-tab active" id="charge-tab-comision" aria-controls="charge-panel-comision" aria-selected="true" data-charge="comision">Comisión <small id="charge-comision-badge" hidden></small></button>
+                    <button type="button" role="tab" class="charge-tab" id="charge-tab-impuesto" aria-controls="charge-panel-impuesto" aria-selected="false" tabindex="-1" data-charge="impuesto">Impuesto <small id="charge-impuesto-badge" hidden></small></button>
+                  </div>
+                  <div class="charge-inputs" id="charge-panel-comision" role="tabpanel" aria-labelledby="charge-tab-comision">
+                    <label class="field"><span>Monto</span>
+                      <span class="money-input"><span aria-hidden="true">$</span><input type="number" id="f-comision" aria-label="Monto de la comisión" min="0" step="0.01" placeholder="0.00" disabled /></span>
+                    </label>
+                  </div>
+                  <div class="charge-inputs" id="charge-panel-impuesto" role="tabpanel" aria-labelledby="charge-tab-impuesto" hidden>
+                    <label class="field"><span>Monto</span>
+                      <span class="money-input"><span aria-hidden="true">$</span><input type="number" id="f-impuesto" aria-label="Monto del impuesto" min="0" step="0.01" placeholder="0.00" disabled /></span>
+                    </label>
+                  </div>
+                </div>
+              </section>
+
+              <label class="field full" id="loan-commission-field" hidden>
+                <span id="loan-commission-label">Comisión por ganar ($)</span>
+                <input type="number" id="f-loan-commission" min="0" step="0.01" placeholder="0.00" disabled />
+                <small class="field-help" id="loan-commission-help"></small>
+              </label>
+              </div>
+              <div class="movement-actions">
+              <div class="movement-total full" aria-live="polite" aria-atomic="true">
+                <div class="movement-summary-row" id="movement-secondary" hidden><span id="movement-secondary-label"></span><strong id="movement-secondary-value"></strong></div>
+                <div class="movement-summary-row"><span id="movement-total-label">Total debitado</span><strong id="movement-total">$0.00</strong></div>
+              </div>
+
               <button type="submit" class="btn btn-primary full" id="mov-submit">Registrar</button>
               <p class="form-error" id="mov-error" hidden></p>
+              </div>
             </form>
           </div>
 
@@ -228,11 +276,19 @@
             </div>
             <div class="loan-groups" id="loan-groups" hidden></div>
             <div class="table-wrap" id="mov-table-wrap">
-              <table class="tbl">
-                <thead>
-                  <tr><th>Fecha</th><th>Detalle</th><th>Categoría</th><th>Cuenta</th><th class="num">Monto</th><th></th></tr>
+              <table class="tbl mov-table" role="table">
+                <colgroup>
+                  <col class="mov-col-date" />
+                  <col />
+                  <col class="mov-col-category" />
+                  <col class="mov-col-account" />
+                  <col class="mov-col-amount" />
+                  <col class="mov-col-actions" />
+                </colgroup>
+                <thead role="rowgroup">
+                  <tr role="row"><th role="columnheader" scope="col">Fecha</th><th role="columnheader" scope="col">Detalle</th><th role="columnheader" scope="col">Categoría</th><th role="columnheader" scope="col">Cuenta</th><th role="columnheader" scope="col" class="num">Monto</th><th role="columnheader" scope="col" aria-label="Acciones"></th></tr>
                 </thead>
-                <tbody id="mov-tbody"></tbody>
+                <tbody id="mov-tbody" role="rowgroup"></tbody>
               </table>
             </div>
           </div>
@@ -441,6 +497,17 @@
       </section>
     </div>
   </div>
+
+  <dialog id="movement-detail-dialog" class="movement-detail-dialog" aria-labelledby="movement-detail-title">
+    <header class="movement-detail-head">
+      <h2 id="movement-detail-title">Detalle del movimiento</h2>
+      <form method="dialog">
+        <button type="submit" class="cfg-close" aria-label="Cerrar detalle" autofocus>✕</button>
+      </form>
+    </header>
+    <div id="movement-detail-text" class="movement-detail-text"></div>
+    <div id="movement-detail-extra"></div>
+  </dialog>
 
   <!-- Modal de confirmación (borrar movimiento / categoría) -->
   <div id="confirm-modal" class="modal-overlay" hidden>

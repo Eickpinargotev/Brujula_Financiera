@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
 from datetime import date
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from brujula.db.repository import movimientos_del_mes
+from brujula.db.repository import gasto_por_sobre, totales_mes
 
 _MESES = [
     "enero",
@@ -27,14 +26,8 @@ _MESES = [
 
 async def resumen_mes(session: AsyncSession, hoy: date) -> str:
     """Resumen del mes en curso: ingresos, gastos por sobre y ahorro estimado."""
-    movs = await movimientos_del_mes(session, hoy.year, hoy.month)
-
-    ingresos = sum(m.monto for m in movs if m.tipo == "ingreso")
-    gastos = sum(m.monto for m in movs if m.tipo == "gasto")
-    por_sobre: dict[str, float] = defaultdict(float)
-    for m in movs:
-        if m.tipo == "gasto":
-            por_sobre[m.sobre or "otros"] += m.monto
+    ingresos, gastos = await totales_mes(session, hoy.year, hoy.month)
+    por_sobre = await gasto_por_sobre(session, hoy.year, hoy.month)
 
     ahorro = ingresos - gastos
     lineas = [f"📊 {_MESES[hoy.month - 1].capitalize()} {hoy.year}"]

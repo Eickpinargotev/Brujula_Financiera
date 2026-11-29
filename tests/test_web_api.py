@@ -6,9 +6,13 @@ No tocan la BD real: se inyecta un engine SQLite en memoria en los globales de
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import AsyncIterator
+from datetime import date, timedelta
+from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -20,6 +24,12 @@ from brujula.config.settings import get_settings
 from brujula.db import engine as engine_mod
 from brujula.db.engine import create_all
 from brujula.db.seed import seed_if_empty
+from brujula.domain.dates import today
+from brujula.integrations.agent_api import AgentAPI
+from brujula.integrations.agent_tools import Catalog, amount, prepare, save
+from brujula.integrations.agent_usage import monthly, openai_usage, record, usage_month
+from brujula.integrations.telegram import MovementBot
+from brujula.integrations.telegram_api import TelegramAPI
 from brujula.web import auth as auth_mod
 
 PASSWORD = "clave-de-prueba"
@@ -159,7 +169,7 @@ async def test_file_database_backups_and_failure_block_writes(
     client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
     from brujula.db.models import Parameter
-    from brujula.web import deps
+    from brujula.db import writes
 
     path = tmp_path / "real.db"
     eng = create_async_engine(f"sqlite+aiosqlite:///{path}")
@@ -191,7 +201,7 @@ async def test_file_database_backups_and_failure_block_writes(
         def failed_backup(*args: object) -> None:
             raise OSError("No space left on device")
 
-        monkeypatch.setattr(deps, "backup_database", failed_backup)
+        monkeypatch.setattr(writes, "backup_database", failed_backup)
         assert (await client.post("/api/movimientos", json=payload)).status_code == 503
         assert (await client.get("/api/movimientos")).json() == []
     finally:
@@ -420,7 +430,7 @@ async def test_crud_fuentes_ingreso(client: httpx.AsyncClient) -> None:
     await _login(client)
     # Sembradas al arrancar y expuestas en los catálogos del formulario.
     nombres = [f["nombre"] for f in (await client.get("/api/fuentes")).json()]
-    assert nombres == ["trabajo", "proyecto_personal", "prestamo"]
+    assert nombres == ["trabajo", "proyecto_personal", "prestamo", "comisiones"]
     assert (await client.get("/api/catalogos")).json()["fuentes_ingreso"] == nombres
 
     # Alta con el nombre normalizado.
@@ -871,3 +881,436 @@ async def test_categorias_dia_rango_y_historico(
     assert categorias["transporte"]["asignado"] == tope_fijo
     assert sum(s["gastado"] for s in data["sobres"]) == data["kpis"]["gasto_mes"]
     assert sum(s["monto"] for s in data["distribucion"]) == data["kpis"]["gasto_mes"]
+
+
+async def test_cargos_editables_sin_reescribir_otros_movimientos(client: httpx.AsyncClient) -> None:
+    await _login(client)
+    base = {"tipo": "gasto", "monto": 15, "fecha": "2026-10-24",
+            "descripcion": "Compra", "categoria": "personal", "account_id": 1}
+    old = (await client.post("/api/movimientos", json=base)).json()
+    untouched = (await client.post("/api/movimientos", json={**base, "monto": 7})).json()
+    assert old["comision"] == old["impuesto"] == old["comision_prestamo"] == 0
+    changed = {**base, "comision": 1.25, "impuesto": 2.25}
+    response = await client.put(f"/api/movimientos/{old['id']}", json=changed,
+                                headers={"If-Match": old["version"]})
+    assert response.status_code == 200
+    movements = (await client.get("/api/movimientos")).json()
+    edited = next(m for m in movements if m["id"] == old["id"])
+    assert edited["monto"] == 15
+    assert edited["total"] == 18.5
+    remaining = next(m for m in movements if m["id"] == untouched["id"])
+    assert remaining == untouched | {"prestamo": None}
+    overview = (await client.get("/api/overview?desde=2026-10-01&hasta=2026-10-31")).json()
+    assert overview["kpis"]["gasto_mes"] == 25.5
+    accounts = (await client.get("/api/cuentas")).json()["items"]
+    assert next(a for a in accounts if a["id"] == 1)["saldo"] == -25.5
+    # Quitar los cargos también recupera el saldo original, sin duplicados.
+    assert (await client.put(f"/api/movimientos/{old['id']}", json=base)).status_code == 200
+    overview = (await client.get("/api/overview?desde=2026-10-01&hasta=2026-10-31")).json()
+    assert overview["kpis"]["gasto_mes"] == 22
+
+
+async def test_transferencia_cargos_solo_debitan_origen(client: httpx.AsyncClient) -> None:
+    await _login(client)
+    payload = {"source_account_id": 1, "destination_account_id": 4, "monto": 20,
+               "comision": 1, "impuesto": .5, "fecha": "2026-10-24", "descripcion": "Depósito"}
+    response = await client.post("/api/transferencias", json=payload)
+    assert response.status_code == 201
+    transfer = response.json()
+    assert transfer["total"] == 21.5
+    accounts = {a["id"]: a["saldo"] for a in (await client.get("/api/cuentas")).json()["items"]}
+    assert accounts[1] == -21.5
+    assert accounts[4] == 20
+    overview = (await client.get("/api/overview")).json()
+    assert overview["kpis"]["gasto_mes"] == 1.5
+    assert overview["kpis"]["ingreso_mes"] == 0
+    # Editar usa el mismo registro y también elimina los cargos anteriores.
+    updated = await client.put(f"/api/transferencias/{transfer['id']}",
+                               json={**payload, "comision": 0, "impuesto": 0},
+                               headers={"If-Match": transfer["version"]})
+    assert updated.status_code == 200
+    assert len((await client.get("/api/transferencias")).json()) == 1
+    accounts = {a["id"]: a["saldo"] for a in (await client.get("/api/cuentas")).json()["items"]}
+    assert accounts[1] == -20
+    assert accounts[4] == 20
+
+
+async def test_ingreso_comisiones_uglycash(client: httpx.AsyncClient) -> None:
+    await _login(client)
+    payload = {"tipo": "ingreso", "monto": 5, "fecha": "2026-10-24", "descripcion": "Comisión",
+               "fuente_ingreso": "comisiones", "account_id": 1, "proveedor_comision": "UglyCash"}
+    response = await client.post("/api/movimientos", json=payload)
+    assert response.status_code == 201
+    assert response.json()["proveedor_comision"] == "UglyCash"
+    for provider in [None, "Otro"]:
+        invalid = await client.post("/api/movimientos",
+                                    json={**payload, "proveedor_comision": provider})
+        assert invalid.status_code == 422
+    overview = (await client.get("/api/overview")).json()
+    assert overview["kpis"]["ingreso_mes"] == 5
+
+
+async def test_prestamo_comision_ganada_al_cobrar_y_cargos_pagados(
+    client: httpx.AsyncClient,
+) -> None:
+    await _login(client)
+    loan = {"tipo": "gasto", "monto": 15, "fecha": "2026-10-01", "descripcion": "Billy",
+            "categoria": "prestamo", "account_id": 1, "comision_prestamo": 5, "comision": 1}
+    issued = (await client.post("/api/movimientos", json=loan)).json()
+    debts = (await client.get("/api/prestamos")).json()
+    assert debts["por_cobrar"] == 20
+    overview = (await client.get("/api/overview?desde=2026-10-01&hasta=2026-10-31")).json()
+    assert overview["kpis"]["ingreso_mes"] == 0
+    assert overview["kpis"]["gasto_mes"] == 1
+    repayment = {"tipo": "ingreso", "monto": 15, "fecha": "2026-10-02", "descripcion": "Billy",
+                 "fuente_ingreso": "prestamo", "account_id": 1}
+    assert (await client.post("/api/movimientos", json=repayment)).status_code == 201
+    assert (await client.get("/api/prestamos")).json()["por_cobrar"] == 5
+    # La comisión puede cobrarse después de recuperar el capital.
+    response = await client.post("/api/movimientos",
+                                 json={**repayment, "fecha": "2026-10-03", "monto": 0,
+                                       "comision_prestamo": 5})
+    assert response.status_code == 201
+    collected = response.json()
+    assert collected["total"] == 5
+    assert (await client.get("/api/prestamos")).json()["por_cobrar"] == 0
+    overview = (await client.get("/api/overview?desde=2026-10-01&hasta=2026-10-31")).json()
+    assert overview["kpis"]["ingreso_mes"] == 5
+    accounts = {a["id"]: a["saldo"] for a in (await client.get("/api/cuentas")).json()["items"]}
+    assert accounts[1] == 4  # -15 capital -1 tarifa +15 capital +5 comisión
+    # Editar/borrar el origen no puede dejar una comisión cobrada sin respaldo.
+    assert (await client.put(f"/api/movimientos/{issued['id']}",
+                             json={**loan, "comision_prestamo": 0})).status_code == 422
+    assert (await client.delete(f"/api/movimientos/{issued['id']}")).status_code == 422
+    assert (await client.delete(f"/api/movimientos/{collected['id']}")).status_code == 200
+    assert (await client.get("/api/prestamos")).json()["por_cobrar"] == 5
+
+
+async def test_prestamo_separa_capital_de_ganancia_y_no_acepta_comisiones_inventadas(
+    client: httpx.AsyncClient,
+) -> None:
+    await _login(client)
+    base = {"fecha": "2026-10-01", "descripcion": "Billy", "account_id": 1}
+    assert (await client.post("/api/movimientos", json={
+        **base, "tipo": "gasto", "monto": 15, "categoria": "prestamo", "comision_prestamo": 5,
+    })).status_code == 201
+    for capital, commission in [(20, 0), (14, 6), (15, 6)]:
+        response = await client.post("/api/movimientos", json={
+            **base, "tipo": "ingreso", "monto": capital, "fuente_ingreso": "prestamo",
+            "comision_prestamo": commission,
+        })
+        assert response.status_code == 422
+    assert len((await client.get("/api/movimientos")).json()) == 1
+    assert (await client.post("/api/movimientos", json={
+        **base, "tipo": "ingreso", "monto": 15,
+        "fuente_ingreso": "prestamo", "comision_prestamo": 5,
+    })).status_code == 201
+    report = await client.get("/api/reporte?desde=2026-10-01&hasta=2026-10-31")
+    assert "Comisión préstamo" in report.text
+    assert "Total efectivo" in report.text
+
+
+@pytest.mark.parametrize("fields", [
+    {"comision": -1}, {"impuesto": -1}, {"comision": "NaN"},
+    {"impuesto": "Infinity"}, {"comision_prestamo": 5}, {"monto": .001},
+])
+async def test_cargos_invalidos_no_guardan(client: httpx.AsyncClient, fields: dict) -> None:
+    await _login(client)
+    payload = {"tipo": "gasto", "monto": 15, "fecha": "2026-10-24",
+               "descripcion": "Compra", "categoria": "personal", "account_id": 1, **fields}
+    assert (await client.post("/api/movimientos", json=payload)).status_code == 422
+    assert (await client.get("/api/movimientos")).json() == []
+
+
+@pytest.mark.parametrize("transfer", [False, True])
+async def test_tipos_de_cargos_se_conservan_al_crear_editar_y_exportar(
+    client: httpx.AsyncClient, transfer: bool,
+) -> None:
+    await _login(client)
+    base = {"monto": 15, "fecha": "2026-10-25", "descripcion": "Cobros clasificados"}
+    if transfer:
+        base.update(source_account_id=1, destination_account_id=4)
+        endpoint = "/api/transferencias"
+    else:
+        base.update(tipo="gasto", categoria="personal", account_id=1)
+        endpoint = "/api/movimientos"
+    # Los registros anteriores siguen siendo válidos sin los nuevos tipos.
+    legacy = (await client.post(endpoint, json=base)).json()
+    assert legacy["comision_tipo"] is None
+    assert legacy["impuesto_tipo"] is None
+    payload = {**base, "comision": 1.25, "comision_tipo": "bancaria",
+               "impuesto": 2.25, "impuesto_tipo": "iva"}
+    response = await client.put(f"{endpoint}/{legacy['id']}", json=payload,
+                               headers={"If-Match": legacy["version"]})
+    assert response.status_code == 200
+    stored = (await client.get(endpoint)).json()
+    assert len(stored) == 1
+    assert stored[0]["comision_tipo"] == "bancaria"
+    assert stored[0]["impuesto_tipo"] == "iva"
+    assert stored[0]["monto"] == 15
+    assert stored[0]["total"] == 18.5
+    report = (await client.get("/api/reporte?desde=2026-10-01&hasta=2026-10-31")).text
+    assert "Tipo comisión" in report
+    assert "Tipo impuesto" in report
+    assert "bancaria,iva" in report
+    # Reclasificar un impuesto no modifica su importe ni los otros campos.
+    response = await client.put(f"{endpoint}/{legacy['id']}",
+                               json={**payload, "impuesto_tipo": "isd"})
+    assert response.status_code == 200
+    edited = (await client.get(endpoint)).json()[0]
+    assert edited["impuesto_tipo"] == "isd"
+    assert edited["comision_tipo"] == "bancaria"
+    assert edited["total"] == 18.5
+    invalid = await client.put(f"{endpoint}/{legacy['id']}",
+                              json={**payload, "impuesto_tipo": "bancaria"})
+    assert invalid.status_code == 422
+    assert (await client.get(endpoint)).json()[0] == edited
+
+
+@pytest.mark.parametrize("text", ["1,234", "1.234", "1.234,56", "1,234.56", "2 500", "25,", "1e2"])
+def test_telegram_rechaza_formatos_ambiguos(text: str) -> None:
+    with pytest.raises(ValueError, match="dos decimales"):
+        amount(text)
+
+
+def test_telegram_mide_cache_y_costo() -> None:
+    assert amount("25,5") == amount("25.50") == Decimal("25.50")
+    result = openai_usage({
+        "model": "gpt-6-luna", "service_tier": "default", "usage": {
+            "input_tokens": 120, "output_tokens": 40,
+            "input_tokens_details": {
+                "cached_tokens": 20, "cache_write_tokens": 30,
+                "cache_write_tokens_details": {"ttl_12h_tokens": 10, "ttl_30m_tokens": 20},
+            },
+        },
+    }, "req_test")
+    assert result["input_uncached"] == 70
+    assert Decimal(result["estimated_usd"]) == Decimal("0.0000322")
+
+
+async def test_telegram_desglosa_un_pago_familiar_en_un_solo_gasto(
+    client: httpx.AsyncClient,
+) -> None:
+    await _login(client)
+    current = Catalog(today(), ["familia", "personal"], [], {1: "Banco Guayaquil"})
+    base = {"fecha": today().isoformat(), "account_id": 1, "categoria": "familia"}
+    items = [
+        {**base, "descripcion": "SmartRoll", "monto": "4"},
+        {**base, "descripcion": "comida", "monto": "5,50"},
+        {**base, "descripcion": "café para mamá", "monto": "1,50"},
+    ]
+    payloads = prepare([("agregar_gasto", {"movimientos": items, "total_declarado": "11"})],
+                       current)
+    await save(payloads)
+    stored = (await client.get("/api/movimientos")).json()
+    assert len(stored) == 1
+    assert stored[0]["categoria"] == "familia"
+    assert stored[0]["total"] == 11
+    assert stored[0]["descripcion"] == "SmartRoll ($4) + comida ($5,50) + café para mamá ($1,50)"
+
+
+def test_telegram_uso_mensual_en_horario_de_guayaquil(tmp_path: Path) -> None:
+    path = tmp_path / "usage.jsonl"
+    record(path, {"provider": "elevenlabs", "seconds": 3600, "reported_credits": None,
+                  "at": "2026-11-01T04:59:59+00:00"})
+    record(path, {
+        **openai_usage({"usage": {"input_tokens": 100, "output_tokens": 100}}, "req_example"),
+        "at": "2026-11-01T05:00:00+00:00",
+    })
+    october = monthly(path, "America/Guayaquil", "octubre de 2026")
+    assert "octubre de 2026" in october and "Total estimado: USD 0.22000000" in october
+    november = monthly(path, "America/Guayaquil", "2026-11")
+    assert "noviembre de 2026" in november and "Total estimado: USD 0.00006000" in november
+    assert "Sin consumo registrado" in monthly(path, "America/Guayaquil", "2026-09")
+    assert usage_month("mes pasado", date(2026, 1, 20)) == date(2025, 12, 1)
+
+
+async def test_telegram_agente_audio_botones_registro_y_reporte(
+    client: httpx.AsyncClient, tmp_path: Path,
+) -> None:
+    await _login(client)
+    assert (await client.post("/api/categorias", json={"nombre": "Playzone"})).status_code == 201
+    path = tmp_path / "usage.jsonl"
+    prompt: dict[str, Any] = {}
+    model_requests: list[dict[str, Any]] = []
+    next_id = 0
+    date_text = today().isoformat()
+    yesterday = (today() - timedelta(days=1)).isoformat()
+    date_correction = "Solo la transferencia fue ayer."
+    original_purchase = "Registra 7,55 en familia desde Banco Guayaquil."
+    split_purchase = "Mejor separa 6,55 en familia y 1 en Playzone."
+    chat = {"type": "private", "id": 42}
+    person = "NOMBRE CONTRAPARTE DE PRUEBA"
+
+    def call(name: str, **arguments: Any) -> dict[str, Any]:
+        return {
+            "type": "function_call", "name": name, "call_id": f"call_{name}_{len(arguments)}",
+            "arguments": json.dumps(arguments),
+        }
+
+    def service(request: httpx.Request) -> httpx.Response:
+        nonlocal prompt, next_id
+        url = request.url.path
+        if url.endswith("/sendMessage"):
+            next_id += 1
+            prompt = {"message_id": next_id, **json.loads(request.content)}
+            return httpx.Response(200, json={"ok": True, "result": {"message_id": next_id}})
+        if url.endswith("/answerCallbackQuery"):
+            return httpx.Response(200, json={"ok": True, "result": True})
+        if url.endswith("/getFile"):
+            return httpx.Response(200, json={"ok": True, "result": {"file_path": "voice/abc.ogg"}})
+        if url.endswith("/abc.ogg"):
+            return httpx.Response(200, content=b"fake-telegram-voice")
+        if url.endswith("/speech-to-text"):
+            assert b"scribe_v2" in request.content and b"fake-telegram-voice" in request.content
+            return httpx.Response(200, json={"text": "La nota de voz del gasto"}, headers={
+                "request-id": "eleven_test", "character-cost": "12",
+            })
+        assert url == "/v1/responses"
+        body = json.loads(request.content)
+        assert body["model"] == "gpt-6-luna" and body["reasoning"] == {"effort": "none"}
+        assert body["store"] is False
+        assert body["prompt_cache_options"]["mode"] == "explicit"
+        model_requests.append(body)
+        last = body["input"][-1]
+        user_text = last.get("content")
+        base = {"fecha": date_text, "account_id": 1, "descripcion": "Almuerzo"}
+        if user_text == "La nota de voz del gasto":
+            output = [call("enviar_botones", pregunta="¿Qué cuenta usaste?",
+                           opciones=["Banco Guayaquil", "Banco Pichincha"])]
+        elif user_text in ("Elijo Banco Guayaquil", date_correction):
+            transfer_date = yesterday if user_text == date_correction else date_text
+            output = [
+                call("agregar_gasto", total_declarado="11.50", movimientos=[
+                    {**base, "monto": "3.50", "categoria": "personal"},
+                    {**base, "monto": "4.00", "categoria": "familia",
+                     "descripcion": "Almuerzo de mamá"},
+                    {**base, "monto": "4.00", "categoria": "familia",
+                     "descripcion": "Almuerzo de Billy"},
+                ]),
+                call("agregar_transferencia", fecha=transfer_date, monto="10.20",
+                     source_account_id=1, destination_account_id=2, descripcion="Ahorro"),
+                call("agregar_ingreso", fecha=date_text, monto="50.25", account_id=2,
+                     fuente_ingreso="trabajo", descripcion="Pago"),
+                call("agregar_gasto", total_declarado=None, movimientos=[
+                    {**base, "monto": "5.00", "categoria": "prestamo",
+                     "descripcion": person, "comision_prestamo": "1.00"},
+                ]),
+            ]
+        elif user_text in (original_purchase, split_purchase):
+            parts = [{**base, "monto": "7,55", "categoria": "familia", "descripcion": "Compra"}]
+            if user_text == split_purchase:
+                parts = [
+                    {**base, "monto": "6,55", "categoria": "familia",
+                     "descripcion": "Pastel y café para mamá"},
+                    {**base, "monto": "1", "categoria": "playzone",
+                     "descripcion": "Galleta para su pareja"},
+                ]
+            output = [
+                call("agregar_gasto", total_declarado="7,55", movimientos=parts),
+                {"type": "message", "content": [
+                    {"type": "output_text", "text": "Preparé el borrador."},
+                ]},
+            ]
+        elif user_text == "Suma incorrecta":
+            output = [call("agregar_gasto", total_declarado="12.00", movimientos=[
+                {**base, "monto": "8.00", "categoria": "familia"},
+            ])]
+        else:
+            assert user_text == "Reporte del mes"
+            assert len(body["input"]) == 3
+            output = [call("reporte_gastos", desde=date_text, hasta=date_text)]
+        return httpx.Response(200, json={
+            "status": "completed", "model": "gpt-6-luna", "service_tier": "default",
+            "output": output, "usage": {
+                "input_tokens": 100, "output_tokens": 10,
+                "input_tokens_details": {"cached_tokens": 10, "cache_write_tokens": 0},
+            },
+        })
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(service)) as transport:
+        api = TelegramAPI(transport, "1:mock")
+        agent = AgentAPI(transport, "test", "test", path)
+        bot = MovementBot(api, 42, agent)
+
+        async def message(text: str, author: int = 42) -> None:
+            await bot.handle({"message": {"from": {"id": author}, "chat": chat, "text": text}})
+
+        async def press(label: str) -> dict[str, Any]:
+            button = next(
+                button for row in prompt["reply_markup"]["inline_keyboard"]
+                for button in row if button["text"] == label
+            )
+            update = {"callback_query": {
+                "id": str(next_id), "from": {"id": 42}, "data": button["callback_data"],
+                "message": {"chat": chat, "message_id": prompt["message_id"]},
+            }}
+            await bot.handle(update)
+            return update
+
+        await message("Reporte del mes", author=7)
+        assert model_requests == []
+        await bot.handle({"message": {"from": {"id": 42}, "chat": chat, "voice": {
+            "file_id": "mock-file", "duration": 7,
+        }}})
+        assert "¿Qué cuenta usaste?" in prompt["text"]
+        old_choice = await press("Banco Guayaquil")
+        assert "$3,50" in prompt["text"] and "$8,00" in prompt["text"]
+        assert "¿Guardo todos los movimientos con fecha de hoy" in prompt["text"]
+        assert (await client.get("/api/movimientos")).json() == []
+        await bot.handle(old_choice)
+        await press("Cambiar fecha")
+        assert "a qué movimientos aplica" in prompt["text"]
+        await message("sí")
+        assert (await client.get("/api/movimientos")).json() == []
+        await message(date_correction)
+        assert "¿Guardo los movimientos con las fechas indicadas?" in prompt["text"]
+        receipt = await press("Sí, guardar")
+        await bot.handle(receipt)
+        await MovementBot(api, 42, agent).handle(receipt)
+        assert bot.history == []
+        assert "5 movimientos guardados" in prompt["text"]
+        entries = (await client.get("/api/movimientos")).json()
+        assert len(entries) == 4
+        assert any(item["descripcion"] == person for item in entries)
+        family = next(item for item in entries if item["categoria"] == "familia")
+        assert family["descripcion"] == "Almuerzo de mamá ($4) + Almuerzo de Billy ($4)"
+        transfers = (await client.get("/api/transferencias")).json()
+        assert len(transfers) == 1
+        assert transfers[0]["fecha"] == yesterday
+        assert all(item["fecha"] == date_text for item in entries)
+
+        await message("Reporte del mes")
+        assert "personal: $3,50" in prompt["text"] and "familia: $8,00" in prompt["text"]
+        await message("Suma incorrecta")
+        assert "Las partidas suman $8,00" in prompt["text"]
+        assert "reply_markup" not in prompt
+        await message("/uso")
+        assert "5 solicitudes" in prompt["text"] and "7 s" in prompt["text"]
+        assert "12 créditos" in prompt["text"]
+        assert "Total estimado" in prompt["text"]
+        await message("/uso 2000-10")
+        assert "octubre de 2000" in prompt["text"]
+        assert "Sin consumo registrado" in prompt["text"]
+        assert len(model_requests) == 5
+        assert "fake-telegram-voice" not in path.read_text()
+        assert person not in path.read_text()
+
+        await message("/cancelar")
+        await message(original_purchase)
+        old_preview = prompt["message_id"]
+        assert "$7,55" in prompt["text"] and "borrador" not in prompt["text"]
+        await message(split_purchase)
+        assert "$6,55" in prompt["text"] and "$1,00" in prompt["text"]
+        assert "Pastel y café para mamá" in prompt["text"] and "Galleta para su pareja" in prompt["text"]
+        await bot.handle({"callback_query": {
+            "id": "old-preview", "from": {"id": 42}, "data": "agent:save",
+            "message": {"chat": chat, "message_id": old_preview},
+        }})
+        assert (await client.get("/api/movimientos")).json() == entries
+        await press("Sí, guardar")
+        assert "2 movimientos guardados" in prompt["text"]
+        updated = (await client.get("/api/movimientos")).json()
+        assert sorted(
+            (item["categoria"], item["monto"]) for item in updated if item not in entries
+        ) == [("familia", 6.55), ("playzone", 1.0)]

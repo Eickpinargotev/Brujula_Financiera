@@ -7,6 +7,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 
 from brujula.config.settings import get_settings
 from brujula.core.security import verify_password
+from brujula.services.movement_inputs import MAX_MOVEMENT_DESCRIPTION
 from brujula.web import auth
 from brujula.web.templating import templates
 
@@ -58,4 +59,6 @@ async def logout() -> RedirectResponse:
 async def dashboard(request: Request) -> Response:
     if not auth.is_authenticated(request):
         return RedirectResponse("/login", status_code=status.HTTP_303_SEE_OTHER)
-    return templates.TemplateResponse(request, "dashboard.html", {})
+    return templates.TemplateResponse(
+        request, "dashboard.html", {"max_movement_description": MAX_MOVEMENT_DESCRIPTION}
+    )

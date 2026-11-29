@@ -142,6 +142,14 @@ async def _categorias(
                 "estado": _estado(asignado, arr, gastado, con_tope),
             }
         )
+    # Las tarifas de préstamos/transferencias no pertenecen al capital ni requieren
+    # crear/modificar un presupuesto del usuario para aparecer en la distribución.
+    charges_category = "comisiones e impuestos"
+    if gasto_sobre.get(charges_category) and not any(e.nombre == charges_category for e in sobres):
+        spent = gasto_sobre[charges_category]
+        out.append({"nombre": charges_category, "tipo": "fijo", "asignado": 0.0,
+                    "arrastre": 0.0, "gastado": spent, "disponible": -spent,
+                    "margen": -spent, "estado": _estado(0.0, 0.0, spent, False)})
     periodo = {
         "desde": desde.isoformat(),
         "hasta": hasta.isoformat(),

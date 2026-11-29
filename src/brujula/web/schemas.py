@@ -7,43 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
-
-class MovimientoIn(BaseModel):
-    """Alta manual de un movimiento desde el dashboard.
-
-    `categoria` es el nombre que usa la UI para el sobre de gasto.
-    """
-
-    tipo: Literal["gasto", "ingreso"]
-    monto: float = Field(gt=0)
-    fecha: date
-    descripcion: str = Field(min_length=1, max_length=200)
-    account_id: int = Field(gt=0)
-    sobre: str | None = None
-    categoria: str | None = None
-    fuente_ingreso: str | None = None
-    comercio: str | None = None
-
-    @field_validator("monto")
-    @classmethod
-    def _redondear(cls, v: float) -> float:
-        return round(v, 2)
-
-    @field_validator("descripcion")
-    @classmethod
-    def _limpiar(cls, v: str) -> str:
-        v = v.strip()
-        if not v:
-            raise ValueError("La descripción no puede estar vacía.")
-        return v
-
-    @field_validator("sobre", "categoria", "fuente_ingreso", "comercio")
-    @classmethod
-    def _vacio_a_none(cls, v: str | None) -> str | None:
-        if v is None:
-            return None
-        v = v.strip()
-        return v or None
+from brujula.services.movement_inputs import normalizar_nombre
 
 
 def _limpiar_opcional(v: str | None) -> str | None:
@@ -123,13 +87,6 @@ class FuenteUpdate(BaseModel):
         return _nombre_categoria(v) if v is not None else None
 
 
-def _nombre_cuenta(v: str) -> str:
-    v = " ".join(v.split())
-    if not v:
-        raise ValueError("El nombre no puede estar vacío.")
-    return v
-
-
 class CuentaIn(BaseModel):
     nombre: str = Field(min_length=1, max_length=60)
     moneda: str = Field(default="USD", min_length=1, max_length=8)
@@ -137,7 +94,7 @@ class CuentaIn(BaseModel):
     @field_validator("nombre")
     @classmethod
     def _nombre(cls, v: str) -> str:
-        return _nombre_cuenta(v)
+        return normalizar_nombre(v)
 
     @field_validator("moneda")
     @classmethod
@@ -152,7 +109,7 @@ class CuentaUpdate(BaseModel):
     @field_validator("nombre")
     @classmethod
     def _nombre(cls, v: str | None) -> str | None:
-        return _nombre_cuenta(v) if v is not None else None
+        return normalizar_nombre(v) if v is not None else None
 
 
 class ConciliacionIn(BaseModel):
@@ -168,25 +125,7 @@ class ConciliacionIn(BaseModel):
     @field_validator("descripcion")
     @classmethod
     def _descripcion(cls, v: str) -> str:
-        return _nombre_cuenta(v)
-
-
-class TransferenciaIn(BaseModel):
-    source_account_id: int = Field(gt=0)
-    destination_account_id: int = Field(gt=0)
-    fecha: date
-    monto: float = Field(gt=0)
-    descripcion: str = Field(min_length=1, max_length=200)
-
-    @field_validator("monto")
-    @classmethod
-    def _monto(cls, v: float) -> float:
-        return round(v, 2)
-
-    @field_validator("descripcion")
-    @classmethod
-    def _descripcion(cls, v: str) -> str:
-        return _nombre_cuenta(v)
+        return normalizar_nombre(v)
 
 
 class ParametrosIn(BaseModel):

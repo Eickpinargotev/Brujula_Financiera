@@ -10,7 +10,7 @@ from datetime import date
 from typing import Any
 
 from dateutil.relativedelta import relativedelta
-from sqlalchemy import case, extract, func, or_, select
+from sqlalchemy import case, extract, func, literal, or_, select, union_all
 from sqlalchemy import delete as sa_delete
 from sqlalchemy import update as sa_update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -56,6 +56,12 @@ async def add_movimiento(
     comercio: str | None = None,
     account_id: int | None = None,
     grupo_id: int | None = None,
+    comision: float = 0,
+    impuesto: float = 0,
+    comision_tipo: str | None = None,
+    impuesto_tipo: str | None = None,
+    comision_prestamo: float = 0,
+    proveedor_comision: str | None = None,
 ) -> Movimiento:
     """Inserta un movimiento (gasto o ingreso) y lo devuelve."""
     mov = Movimiento(
@@ -68,6 +74,9 @@ async def add_movimiento(
         comercio=comercio,
         account_id=account_id,
         grupo_id=grupo_id,
+        comision=comision, impuesto=impuesto,
+        comision_tipo=comision_tipo, impuesto_tipo=impuesto_tipo,
+        comision_prestamo=comision_prestamo, proveedor_comision=proveedor_comision,
     )
     session.add(mov)
     await session.flush()
@@ -162,7 +171,7 @@ async def eliminar_movimientos(
 async def ultima_fecha(session: AsyncSession) -> date | None:
     """Fecha del movimiento ordinario más reciente (los préstamos van aparte)."""
     return (
-        await session.execute(select(func.max(Movimiento.fecha)).where(_no_es_prestamo()))
+        await session.execute(select(func.max(Ledger.fecha)).where(Ledger.monto > 0))
     ).scalar()
 
 
@@ -204,18 +213,41 @@ async def movimientos_del_mes(
 # --- Agregados para el dashboard ----------------------------------------------------
 
 
+def _ordinary_ledger() -> Any:
+    """Flujo ganado/gastado: capital prestado excluido; tarifas de transferencias incluidas."""
+    amount = case(
+        (_es_prestamo(), case(
+            (Movimiento.tipo == "ingreso", Movimiento.comision_prestamo),
+            else_=Movimiento.comision + Movimiento.impuesto,
+        )),
+        else_=Movimiento.monto + Movimiento.comision + Movimiento.impuesto,
+    )
+    return union_all(
+        select(Movimiento.fecha.label("fecha"), Movimiento.tipo.label("tipo"),
+               amount.label("monto"), case(
+                   (_es_prestamo(), "comisiones e impuestos"),
+                   else_=Movimiento.sobre,
+               ).label("sobre")),
+        select(Transfer.fecha, literal("gasto"), Transfer.comision + Transfer.impuesto,
+               literal("comisiones e impuestos")),
+    ).subquery().c
+
+
+Ledger = _ordinary_ledger()
+
+
 def _periodo(anio: int, mes: int) -> str:
     return f"{anio:04d}-{mes:02d}"
 
 
 async def _sumas_por_periodo(session: AsyncSession) -> dict[str, dict[str, float]]:
     """Sumas mensuales del flujo ordinario; los préstamos viven por separado."""
-    col = func.strftime("%Y-%m", Movimiento.fecha)
+    col = func.strftime("%Y-%m", Ledger.fecha)
     rows = (
         await session.execute(
-            select(col, Movimiento.tipo, func.sum(Movimiento.monto))
-            .where(_no_es_prestamo())
-            .group_by(col, Movimiento.tipo)
+            select(col, Ledger.tipo, func.sum(Ledger.monto))
+            .where(Ledger.monto > 0)
+            .group_by(col, Ledger.tipo)
         )
     ).all()
     out: dict[str, dict[str, float]] = {}
@@ -252,12 +284,12 @@ async def serie_mensual(
 
 async def totales_mes(session: AsyncSession, anio: int, mes: int) -> tuple[float, float]:
     """(ingreso_total, gasto_total) ordinarios del mes; excluye préstamos."""
-    col = func.strftime("%Y-%m", Movimiento.fecha)
+    col = func.strftime("%Y-%m", Ledger.fecha)
     rows = (
         await session.execute(
-            select(Movimiento.tipo, func.sum(Movimiento.monto))
-            .where(col == _periodo(anio, mes), _no_es_prestamo())
-            .group_by(Movimiento.tipo)
+            select(Ledger.tipo, func.sum(Ledger.monto))
+            .where(col == _periodo(anio, mes), Ledger.monto > 0)
+            .group_by(Ledger.tipo)
         )
     ).all()
     d = {tipo: float(v or 0.0) for tipo, v in rows}
@@ -268,13 +300,13 @@ async def totales_rango(session: AsyncSession, desde: date, hasta: date) -> tupl
     """(ingreso_total, gasto_total) ordinarios del rango; excluye préstamos."""
     rows = (
         await session.execute(
-            select(Movimiento.tipo, func.sum(Movimiento.monto))
+            select(Ledger.tipo, func.sum(Ledger.monto))
             .where(
-                Movimiento.fecha >= desde,
-                Movimiento.fecha <= hasta,
-                _no_es_prestamo(),
+                Ledger.fecha >= desde,
+                Ledger.fecha <= hasta,
+                Ledger.monto > 0,
             )
-            .group_by(Movimiento.tipo)
+            .group_by(Ledger.tipo)
         )
     ).all()
     d = {tipo: float(v or 0.0) for tipo, v in rows}
@@ -287,14 +319,14 @@ async def gasto_por_sobre_rango(
     """Gasto agrupado por sobre (categoría) entre dos fechas inclusive."""
     rows = (
         await session.execute(
-            select(Movimiento.sobre, func.sum(Movimiento.monto))
+            select(Ledger.sobre, func.sum(Ledger.monto))
             .where(
-                Movimiento.tipo == "gasto",
-                Movimiento.fecha >= desde,
-                Movimiento.fecha <= hasta,
-                _no_es_prestamo(),
+                Ledger.tipo == "gasto",
+                Ledger.fecha >= desde,
+                Ledger.fecha <= hasta,
+                Ledger.monto > 0,
             )
-            .group_by(Movimiento.sobre)
+            .group_by(Ledger.sobre)
         )
     ).all()
     return {(s or "otros"): round(float(t or 0.0), 2) for s, t in rows}
@@ -304,16 +336,16 @@ async def ingreso_por_mes(
     session: AsyncSession, desde: date | None = None, hasta: date | None = None
 ) -> dict[str, float]:
     """{'2026-06': ingreso_total, ...} en el rango dado (inclusive). Base del arrastre."""
-    col = func.strftime("%Y-%m", Movimiento.fecha)
+    col = func.strftime("%Y-%m", Ledger.fecha)
     stmt = (
-        select(col, func.sum(Movimiento.monto))
-        .where(Movimiento.tipo == "ingreso", _no_es_prestamo())
+        select(col, func.sum(Ledger.monto))
+        .where(Ledger.tipo == "ingreso", Ledger.monto > 0)
         .group_by(col)
     )
     if desde is not None:
-        stmt = stmt.where(Movimiento.fecha >= desde)
+        stmt = stmt.where(Ledger.fecha >= desde)
     if hasta is not None:
-        stmt = stmt.where(Movimiento.fecha <= hasta)
+        stmt = stmt.where(Ledger.fecha <= hasta)
     rows = (await session.execute(stmt)).all()
     return {p: round(float(t or 0.0), 2) for p, t in rows}
 
@@ -322,16 +354,16 @@ async def gasto_por_sobre_por_mes(
     session: AsyncSession, desde: date | None = None, hasta: date | None = None
 ) -> dict[str, dict[str, float]]:
     """{'2026-06': {'familia': 50.0, ...}, ...} en el rango dado (inclusive)."""
-    col = func.strftime("%Y-%m", Movimiento.fecha)
+    col = func.strftime("%Y-%m", Ledger.fecha)
     stmt = (
-        select(col, Movimiento.sobre, func.sum(Movimiento.monto))
-        .where(Movimiento.tipo == "gasto", _no_es_prestamo())
-        .group_by(col, Movimiento.sobre)
+        select(col, Ledger.sobre, func.sum(Ledger.monto))
+        .where(Ledger.tipo == "gasto", Ledger.monto > 0)
+        .group_by(col, Ledger.sobre)
     )
     if desde is not None:
-        stmt = stmt.where(Movimiento.fecha >= desde)
+        stmt = stmt.where(Ledger.fecha >= desde)
     if hasta is not None:
-        stmt = stmt.where(Movimiento.fecha <= hasta)
+        stmt = stmt.where(Ledger.fecha <= hasta)
     rows = (await session.execute(stmt)).all()
     out: dict[str, dict[str, float]] = {}
     for periodo, sobre, total in rows:
@@ -342,22 +374,22 @@ async def gasto_por_sobre_por_mes(
 async def primera_fecha(session: AsyncSession) -> date | None:
     """Fecha del movimiento ordinario más antiguo (los préstamos van aparte)."""
     return (
-        await session.execute(select(func.min(Movimiento.fecha)).where(_no_es_prestamo()))
+        await session.execute(select(func.min(Ledger.fecha)).where(Ledger.monto > 0))
     ).scalar()
 
 
 async def gasto_por_sobre(session: AsyncSession, anio: int, mes: int) -> dict[str, float]:
     """Gasto del mes agrupado por sobre."""
-    col = func.strftime("%Y-%m", Movimiento.fecha)
+    col = func.strftime("%Y-%m", Ledger.fecha)
     rows = (
         await session.execute(
-            select(Movimiento.sobre, func.sum(Movimiento.monto))
+            select(Ledger.sobre, func.sum(Ledger.monto))
             .where(
-                Movimiento.tipo == "gasto",
+                Ledger.tipo == "gasto",
                 col == _periodo(anio, mes),
-                _no_es_prestamo(),
+                Ledger.monto > 0,
             )
-            .group_by(Movimiento.sobre)
+            .group_by(Ledger.sobre)
         )
     ).all()
     return {(s or "otros"): round(float(t or 0.0), 2) for s, t in rows}
@@ -376,9 +408,9 @@ async def total_profit(session: AsyncSession) -> float:
     """Ahorro histórico ordinario = Σ ingresos − Σ gastos, sin préstamos."""
     rows = (
         await session.execute(
-            select(Movimiento.tipo, func.sum(Movimiento.monto))
-            .where(_no_es_prestamo())
-            .group_by(Movimiento.tipo)
+            select(Ledger.tipo, func.sum(Ledger.monto))
+            .where(Ledger.monto > 0)
+            .group_by(Ledger.tipo)
         )
     ).all()
     d = {tipo: float(v or 0.0) for tipo, v in rows}
@@ -431,8 +463,9 @@ async def saldos_cuentas(session: AsyncSession) -> list[dict[str, Any]]:
                 Movimiento.account_id,
                 func.sum(
                     case(
-                        (Movimiento.tipo == "ingreso", Movimiento.monto),
-                        else_=-Movimiento.monto,
+                        (Movimiento.tipo == "ingreso",
+                         Movimiento.monto + Movimiento.comision_prestamo),
+                        else_=-(Movimiento.monto + Movimiento.comision + Movimiento.impuesto),
                     )
                 ),
             )
@@ -458,12 +491,12 @@ async def saldos_cuentas(session: AsyncSession) -> list[dict[str, Any]]:
             select(
                 Transfer.source_account_id,
                 Transfer.destination_account_id,
-                Transfer.monto,
+                Transfer.monto, Transfer.comision + Transfer.impuesto,
             )
         )
     ).all()
-    for source_id, destination_id, amount in transfer_rows:
-        balances[int(source_id)] -= float(amount)
+    for source_id, destination_id, amount, charges in transfer_rows:
+        balances[int(source_id)] -= float(amount) + float(charges)
         balances[int(destination_id)] += float(amount)
 
     return [
@@ -575,12 +608,17 @@ async def crear_transferencia(
     fecha: date,
     monto: float,
     descripcion: str,
+    comision: float = 0,
+    impuesto: float = 0,
+    comision_tipo: str | None = None,
+    impuesto_tipo: str | None = None,
 ) -> Transfer:
     transfer = Transfer(
         source_account_id=source_account_id,
         destination_account_id=destination_account_id,
         fecha=fecha,
-        monto=monto,
+        monto=monto, comision=comision, impuesto=impuesto,
+        comision_tipo=comision_tipo, impuesto_tipo=impuesto_tipo,
         descripcion=descripcion,
     )
     session.add(transfer)

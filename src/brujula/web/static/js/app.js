@@ -193,7 +193,7 @@ function renderMovTable() {
   $("#mov-table-wrap").hidden = loanView;
   if (loanView) { renderLoanGroups(); return; }
   const tb = $("#mov-tbody");
-  if (!state.movs.length) { tb.innerHTML = `<tr><td colspan="6" class="empty">Sin movimientos todavía.</td></tr>`; return; }
+  if (!state.movs.length) { tb.innerHTML = `<tr role="row"><td role="cell" colspan="6" class="empty">Sin movimientos todavía.</td></tr>`; return; }
   tb.innerHTML = state.movs.map((m) => {
     const transfer = m.tipo === "transferencia";
     const etiqueta = transfer ? `<span class="pill">transferencia</span>` : m.tipo === "gasto"
@@ -202,25 +202,52 @@ function renderMovTable() {
     const signo = transfer ? "" : (m.tipo === "ingreso" ? "+" : "−");
     const cls = transfer ? "" : (m.tipo === "ingreso" ? "amount-in" : "amount-out");
     const editing = state.editId === m.id ? " editing" : "";
-    let loanState = "";
-    if (m.prestamo) {
-      const p = m.prestamo;
-      const labels = { pagado: "Pagado", abonado: `Resta ${money(p.saldo)}`,
-        pendiente: `Pendiente ${money(p.saldo)}`, aplicado: `Pago aplicado ${money(p.aplicado)}` };
-      loanState = `<span class="loan-state loan-${p.estado}">${labels[p.estado] || esc(p.estado)}</span>`;
-    }
-    return `<tr class="mov-row${editing}">
-      <td>${fechaCorta(m.fecha)}</td>
-      <td>${esc(m.descripcion)}${loanState}</td>
-      <td>${etiqueta}</td>
-      <td>${transfer ? `${esc(m.source_account)} → ${esc(m.destination_account)}` : esc(m.cuenta || "—")}</td>
-      <td class="num amount ${cls}">${signo}${money(m.monto)}</td>
-      <td><div class="row-actions">
-        <button class="row-edit" data-edit="${m.id}" data-kind="${transfer ? "transfer" : "movement"}" title="Editar">✎</button>
-        <button class="row-del" data-id="${m.id}" data-kind="${transfer ? "transfer" : "movement"}" title="Eliminar">✕</button>
+    const kind = transfer ? "transfer" : "movement";
+    return `<tr role="row" class="mov-row${editing}">
+      <td role="cell" class="mov-date">${fechaCorta(m.fecha)}</td>
+      <td role="cell" class="mov-detail"><button type="button" class="mov-detail-trigger" data-detail="${m.id}" data-kind="${kind}"
+        aria-haspopup="dialog" aria-controls="movement-detail-dialog">${esc(shortMovementDetail(m.descripcion))}</button></td>
+      <td role="cell" class="mov-category">${etiqueta}</td>
+      <td role="cell" class="mov-account"><span class="mov-account-text">${transfer ? `${esc(m.source_account)} → ${esc(m.destination_account)}` : esc(m.cuenta || "—")}</span></td>
+      <td role="cell" class="num amount ${cls}">${signo}${money(m.total ?? m.monto)}</td>
+      <td role="cell" class="mov-row-actions"><div class="row-actions">
+        <button class="row-edit" data-edit="${m.id}" data-kind="${kind}" aria-label="Editar movimiento">✎</button>
+        <button class="row-del" data-id="${m.id}" data-kind="${kind}" aria-label="Eliminar movimiento">✕</button>
       </div></td>
     </tr>`;
   }).join("");
+}
+
+function shortMovementDetail(description) {
+  const plain = String(description || "").trim().replace(/\s+/gu, " ");
+  const detail = plain.replace(/ \(\$\d+(?:,\d{2})?\)(?= \+ |$)/gu, "");
+  const words = [...detail.matchAll(/\S+/gu)].filter(([word]) => word !== "+");
+  if (words.length <= 3) return detail || "—";
+  const third = words[2];
+  return detail.slice(0, third.index + third[0].length) + "…";
+}
+
+function openMovementDetail(m) {
+  $("#movement-detail-text").innerHTML = esc(m.descripcion).replace(/\$\d+(?:[.,]\d+)*/gu,
+    (amount) => `<span class="amount">${amount}</span>`);
+  let loanState = "";
+  if (m.prestamo) {
+    const p = m.prestamo;
+    const labels = { pagado: "Pagado", abonado: `Resta ${money(p.saldo)}`,
+      pendiente: `Pendiente ${money(p.saldo)}`, aplicado: `Pago aplicado ${money(p.aplicado)}` };
+    loanState = `<span class="loan-state loan-${esc(p.estado)}">${labels[p.estado] || esc(p.estado)}</span>`;
+  }
+  $("#movement-detail-extra").innerHTML = loanState + movementBreakdown(m);
+  $("#movement-detail-dialog").showModal();
+}
+
+function closeMovementDetailOnBackdrop(ev) {
+  const dialog = ev.currentTarget;
+  if (ev.target !== dialog) return;
+  const { left, right, top, bottom } = dialog.getBoundingClientRect();
+  if (ev.clientX < left || ev.clientX > right || ev.clientY < top || ev.clientY > bottom) {
+    dialog.close();
+  }
 }
 
 function renderLoanGroups() {
@@ -251,8 +278,8 @@ function renderLoanGroups() {
       const amountClass = m.tipo === "ingreso" ? "amount-in" : "amount-out";
       return `<div class="loan-movement${state.editId === m.id ? " editing" : ""}">
         <time>${fechaCorta(m.fecha)}</time>
-        <div class="loan-mov-detail"><b>${action}</b><span class="loan-state loan-${p.estado}">${states[p.estado]}</span></div>
-        <strong class="amount ${amountClass}">${sign}${money(m.monto)}</strong>
+        <div class="loan-mov-detail"><b>${action}</b><span class="loan-state loan-${p.estado}">${states[p.estado]}</span>${movementBreakdown(m)}</div>
+        <strong class="amount ${amountClass}">${sign}${money(m.total ?? m.monto)}</strong>
         <div class="row-actions">
           <button class="row-edit" data-edit="${m.id}" title="Editar">✎</button>
           <button class="row-del" data-id="${m.id}" title="Eliminar">✕</button>
@@ -299,7 +326,86 @@ function populateForm() {
 
 const isLoanName = (value) => String(value || "").normalize("NFD")
   .replace(/[\u0300-\u036f]/g, "").toLowerCase().startsWith("prestamo");
+function movementBreakdown(m) {
+  const items = [];
+  if (m.comision > 0) items.push(`Comisión ${money(m.comision)}`);
+  if (m.impuesto > 0) items.push(`Impuesto ${money(m.impuesto)}`);
+  if (m.comision_prestamo > 0) items.push(`Comisión ${m.tipo === "gasto" ? "por ganar" : "cobrada"} ${money(m.comision_prestamo)}`);
+  if (m.proveedor_comision) items.push(esc(m.proveedor_comision));
+  return items.length ? `<small class="movement-breakdown">${items.join(" · ")}</small>` : "";
+}
+let activeCharge = "comision";
+let multipleCharges = false;
+function setChargeKind(kind) {
+  const current = $("#f-" + activeCharge);
+  if (!current.disabled && !current.reportValidity()) return;
+  if (kind !== activeCharge && !multipleCharges) {
+    // Elegir otra clase reclasifica el mismo cobro; no añade un segundo cargo.
+    $("#f-" + kind).value = current.value;
+    current.value = "";
+  }
+  activeCharge = kind;
+  updateCharges();
+}
+function updateCharges() {
+  const tipo = $("#f-tipo").value;
+  const loan = tipo !== "transferencia" && isLoanName(tipo === "gasto" ? $("#f-categoria").value : $("#f-fuente").value);
+  $$("#tipo-seg .seg-btn").forEach((button) => {
+    button.disabled = Boolean(state.editId) && (state.editKind === "transfer"
+      ? button.dataset.tipo !== "transferencia" : button.dataset.tipo === "transferencia");
+  });
+  const movementName = tipo === "gasto" ? "gasto" : tipo === "ingreso" ? "ingreso" : "transferencia";
+  $("#mov-form-title").textContent = `${state.editId ? "Editar" : "Agregar"} ${movementName}`;
+  $("#f-monto-label").textContent = loan ? (tipo === "ingreso" ? "Capital devuelto" : "Capital prestado")
+    : tipo === "transferencia" ? "Monto a transferir" : tipo === "gasto" ? "Monto sin cargos" : "Monto recibido";
+  const chargesAllowed = tipo !== "ingreso";
+  const enabled = chargesAllowed && $("#f-charges-enabled").checked;
+  const expanded = enabled;
+  $("#charges-panel").hidden = !chargesAllowed;
+  $("#charges-fields").hidden = !expanded;
+  for (const kind of ["comision", "impuesto"]) {
+    const active = kind === activeCharge;
+    $("#charge-panel-" + kind).hidden = !active;
+    const tab = $("#charge-tab-" + kind);
+    tab.classList.toggle("active", active);
+    tab.setAttribute("aria-selected", String(active));
+    tab.tabIndex = active ? 0 : -1;
+    $("#f-" + kind).disabled = !enabled || !active;
+    const amount = Number($("#f-" + kind).value) || 0;
+    const badge = $("#charge-" + kind + "-badge");
+    badge.hidden = !multipleCharges || amount <= 0;
+    badge.textContent = amount > 0 ? money(amount) : "";
+  }
+  $("#loan-commission-field").hidden = !loan;
+  $("#f-loan-commission").disabled = !loan;
+  $("#loan-commission-label").textContent = tipo === "gasto" ? "Comisión por ganar ($)" : "Comisión cobrada ($)";
+  $("#loan-commission-help").textContent = tipo === "gasto"
+    ? "Se suma al saldo por cobrar."
+    : "Se registra como ganancia al recibir el pago.";
+  const provider = tipo === "ingreso" && $("#f-fuente").value === "comisiones";
+  $("#commission-provider").hidden = !provider;
+  $("#f-commission-provider").disabled = !provider;
+  const base = Number($("#f-monto").value) || 0;
+  const charges = enabled ? (Number($("#f-comision").value) || 0) + (Number($("#f-impuesto").value) || 0) : 0;
+  const earned = loan ? Number($("#f-loan-commission").value) || 0 : 0;
+  $("#f-monto").min = loan && tipo === "ingreso" && earned > 0 ? "0" : "0.01";
+  $("#movement-total-label").textContent = tipo === "ingreso" ? "Total recibido" : "Total debitado";
+  $("#movement-total").textContent = money(base + charges + (tipo === "ingreso" ? earned : 0));
+  const secondary = tipo === "transferencia" || (loan && tipo === "gasto");
+  $("#movement-secondary").hidden = !secondary;
+  $("#movement-secondary-label").textContent = tipo === "transferencia" ? "Recibe el destino" : "Por cobrar";
+  $("#movement-secondary-value").textContent = money(tipo === "transferencia" ? base : base + earned);
+}
+function resetCharges() {
+  activeCharge = "comision";
+  multipleCharges = false;
+  state.editChargeTypes = null;
+  $("#f-charges-enabled").checked = false;
+  for (const id of ["#f-comision", "#f-impuesto", "#f-loan-commission"]) $(id).value = "";
+  updateCharges();
+}
 function updateLoanDetailField() {
+  updateCharges();
   const tipo = $("#f-tipo").value;
   if (tipo === "transferencia") {
     $("#f-desc-label").textContent = "Descripción";
@@ -310,7 +416,7 @@ function updateLoanDetailField() {
   const category = tipo === "gasto" ? $("#f-categoria").value : $("#f-fuente").value;
   const loan = isLoanName(category);
   $("#f-desc-label").textContent = loan ? "Persona" : "Descripción";
-  $("#f-desc").placeholder = loan ? "Ej. Billy o Janaina" : "Ej. mercado, sueldo…";
+  $("#f-desc").placeholder = loan ? "Nombre de la persona" : tipo === "ingreso" ? "Ej. sueldo, comisión recibida…" : "Ej. compra, pago de servicio…";
   $("#loan-help").hidden = !loan;
 }
 
@@ -366,6 +472,7 @@ function setTipo(tipo) {
 function enterEditMode(m) {
   if (state.savingMovement) return;
   state.editVersion = m.version;
+  state.editCommerce = m.comercio || null;
   state.editId = m.id;
   state.editKind = m.tipo === "transferencia" ? "transfer" : "movement";
   setTipo(m.tipo);
@@ -381,8 +488,15 @@ function enterEditMode(m) {
     $("#f-fuente").value = m.fuente_ingreso;
   }
   if (m.account_id) $("#f-account").value = m.account_id;
+  $("#f-charges-enabled").checked = Boolean(m.comision || m.impuesto);
+  multipleCharges = Boolean(m.comision && m.impuesto);
+  activeCharge = m.comision || !m.impuesto ? "comision" : "impuesto";
+  state.editChargeTypes = {comision: m.comision_tipo, impuesto: m.impuesto_tipo};
+  $("#f-comision").value = m.comision || "";
+  $("#f-impuesto").value = m.impuesto || "";
+  $("#f-loan-commission").value = m.comision_prestamo || "";
+  $("#f-commission-provider").value = m.proveedor_comision || "UglyCash";
   updateLoanDetailField();
-  $("#mov-form-title").textContent = "Editar movimiento";
   $("#mov-submit").textContent = "Guardar cambios";
   $("#mov-cancel-edit").hidden = false;
   $(".form-card").classList.add("editing");
@@ -392,12 +506,12 @@ function enterEditMode(m) {
 function exitEditMode() {
   state.editId = null;
   state.editKind = null;
-  $("#mov-form-title").textContent = "Agregar";
   $("#mov-submit").textContent = "Registrar";
   $("#mov-cancel-edit").hidden = true;
   $(".form-card").classList.remove("editing");
   $("#f-monto").value = ""; $("#f-desc").value = "";
   $("#mov-error").hidden = true;
+  resetCharges();
   renderMovTable();
 }
 async function submitMov(ev) {
@@ -421,6 +535,19 @@ async function submitMov(ev) {
     if (tipo === "gasto") payload.categoria = $("#f-categoria").value;
     else payload.fuente_ingreso = $("#f-fuente").value;
   }
+  if (tipo !== "ingreso" && $("#f-charges-enabled").checked) {
+    payload.comision = Number($("#f-comision").value) || 0;
+    payload.impuesto = Number($("#f-impuesto").value) || 0;
+    payload.comision_tipo = payload.comision ? state.editChargeTypes?.comision || null : null;
+    payload.impuesto_tipo = payload.impuesto ? state.editChargeTypes?.impuesto || null : null;
+  }
+  if (!transfer && isLoanName(tipo === "gasto" ? payload.categoria : payload.fuente_ingreso)) {
+    payload.comision_prestamo = Number($("#f-loan-commission").value) || 0;
+  }
+  if (tipo === "ingreso" && payload.fuente_ingreso === "comisiones") {
+    payload.proveedor_comision = $("#f-commission-provider").value;
+  }
+  if (state.editId && !transfer) payload.comercio = state.editCommerce;
   const editing = Boolean(state.editId);
   const loan = !transfer && isLoanName(tipo === "gasto" ? payload.categoria : payload.fuente_ingreso);
   const item = loan ? "Préstamo" : (transfer ? "Transferencia" : (tipo === "gasto" ? "Gasto" : "Ingreso"));
@@ -437,6 +564,7 @@ async function submitMov(ev) {
     } else {
       await api(transfer ? "/api/transferencias" : "/api/movimientos", jsonReq("POST", payload));
       $("#f-monto").value = ""; $("#f-desc").value = "";
+      resetCharges();
     }
   } catch (e) {
     err.textContent = "No se pudo guardar: " + e.message;
@@ -478,12 +606,15 @@ async function deleteMov(id, kind = "movement") {
 function handleMovRowAction(ev) {
   const del = ev.target.closest(".row-del");
   if (del) { deleteMov(del.dataset.id, del.dataset.kind); return; }
-  const ed = ev.target.closest(".row-edit");
-  if (!ed) return;
-  const transfer = ed.dataset.kind === "transfer";
-  const m = state.movs.find((x) => x.id == ed.dataset.edit &&
+  const button = ev.target.closest("[data-detail], .row-edit");
+  if (!button) return;
+  const { detail, edit, kind } = button.dataset;
+  const transfer = kind === "transfer";
+  const m = state.movs.find((x) => x.id == (detail ?? edit) &&
     (x.tipo === "transferencia") === transfer);
-  if (m) enterEditMode(m);
+  if (!m) return;
+  if (detail !== undefined) openMovementDetail(m);
+  else enterEditMode(m);
 }
 
 /* ---------- categoría nueva desde el formulario (botón ＋) ---------- */
@@ -1149,10 +1280,26 @@ async function init() {
   $$("#tipo-seg .seg-btn").forEach((b) => b.addEventListener("click", () => setTipo(b.dataset.tipo)));
   $("#f-categoria").addEventListener("change", updateLoanDetailField);
   $("#f-fuente").addEventListener("change", updateLoanDetailField);
+  for (const id of ["#f-monto", "#f-comision", "#f-impuesto", "#f-loan-commission"]) {
+    $(id).addEventListener("input", updateCharges);
+  }
+  $("#f-charges-enabled").addEventListener("change", updateCharges);
+  $$(".charge-tab").forEach((tab) => {
+    tab.addEventListener("click", () => setChargeKind(tab.dataset.charge));
+    tab.addEventListener("keydown", (ev) => {
+      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(ev.key)) return;
+      ev.preventDefault();
+      const kind = ev.key === "Home" ? "comision" : ev.key === "End" ? "impuesto"
+        : activeCharge === "comision" ? "impuesto" : "comision";
+      setChargeKind(kind);
+      $("#charge-tab-" + activeCharge).focus();
+    });
+  });
   $("#mov-form").addEventListener("submit", submitMov);
   $("#mov-cancel-edit").addEventListener("click", exitEditMode);
   $("#mov-tbody").addEventListener("click", handleMovRowAction);
   $("#loan-groups").addEventListener("click", handleMovRowAction);
+  $("#movement-detail-dialog").addEventListener("click", closeMovementDetailOnBackdrop);
 
   // categoría nueva al vuelo (＋)
   $("#btn-add-cat").addEventListener("click", () => toggleNewCat($("#new-cat").hidden));

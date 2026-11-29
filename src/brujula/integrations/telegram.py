@@ -1,0 +1,338 @@
+"""Conversación privada con el agente de Brújula mediante Telegram."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+from contextlib import suppress
+from time import monotonic
+from typing import Any
+
+import httpx
+from pydantic import ValidationError
+
+from brujula.config.settings import Settings
+from brujula.db.engine import get_sessionmaker
+from brujula.db.safety import database_path
+from brujula.db.writes import BackupError
+
+from . import agent_tools, agent_usage
+from .agent_api import AgentAPI, ProviderError
+from .telegram_api import TelegramAPI, TelegramError
+
+logger = logging.getLogger(__name__)
+
+WELCOME = (
+    "Cuéntame por texto o audio qué gasto, ingreso, transferencia o préstamo quieres registrar. "
+    "También puedes pedirme un reporte de gastos por categoría. "
+    "Usa /cancelar para empezar de nuevo o /uso para consultar el consumo de las API."
+)
+CONFIRM = {"sí", "si", "confirmo", "guardar", "confirma", "sí, confirma"}
+MAX_MESSAGE = 2000
+MAX_SESSION_TEXT = 24000
+SESSION_IDLE = 30 * 60
+
+
+class MovementBot:
+    def __init__(self, api: TelegramAPI, chat_id: int, agent: AgentAPI) -> None:
+        self.api = api
+        self.chat_id = chat_id
+        self.agent = agent
+        self.history: list[dict[str, Any]] = []
+        self.pending: list[agent_tools.Payload] = []
+        self.confirm_message: int | None = None
+        self.choice_message: int | None = None
+        self.choices: tuple[str, ...] = ()
+        self.last_turn = 0.0
+
+    def reset(self) -> None:
+        self.history.clear()
+        self.pending.clear()
+        self.confirm_message = None
+        self.choice_message = None
+        self.choices = ()
+
+    async def send(
+        self, text: str, *, confirmation: bool = False, choices: tuple[str, ...] = ()
+    ) -> None:
+        for offset in range(0, len(text), MAX_MESSAGE):
+            options: dict[str, Any] = {}
+            if offset + MAX_MESSAGE >= len(text):
+                if confirmation:
+                    options["reply_markup"] = {"inline_keyboard": [[
+                        {"text": "Sí, guardar", "callback_data": "agent:save"},
+                        {"text": "Cambiar fecha", "callback_data": "agent:date"},
+                        {"text": "Cancelar", "callback_data": "agent:cancel"},
+                    ]]}
+                elif choices:
+                    options["reply_markup"] = {"inline_keyboard": [
+                        [{"text": choice, "callback_data": f"agent:pick:{index}"}]
+                        for index, choice in enumerate(choices)
+                    ]}
+            result = await self.api.call(
+                "sendMessage", chat_id=self.chat_id,
+                text=text[offset:offset + MAX_MESSAGE], **options,
+            )
+            if options and confirmation:
+                self.confirm_message = result["message_id"]
+            elif options:
+                self.choice_message = result["message_id"]
+
+    async def save(self) -> None:
+        if not self.pending:
+            return
+        try:
+            ids = await agent_tools.save(self.pending)
+        except BackupError as exc:
+            await self.send(str(exc) + " Puedes volver a confirmar.")
+            return
+        except ValueError as exc:
+            self.pending.clear()
+            self.confirm_message = None
+            detail = str(exc)
+            self.history.append({"role": "assistant", "content": detail})
+            await self.send(detail + " Dime qué dato debemos corregir.")
+            return
+        self.reset()
+        if len(ids) == 1:
+            await self.send(f"Movimiento guardado en Brújula · #{ids[0]}.")
+        else:
+            await self.send(f"{len(ids)} movimientos guardados en Brújula.")
+
+    async def turn(self, text: str) -> None:
+        text = text.strip()
+        command = text.casefold().rstrip(".! ")
+        if command == "/start":
+            self.reset()
+            await self.send(WELCOME)
+            return
+        if command == "/cancelar":
+            self.reset()
+            await self.send("Conversación cancelada. Cuéntame qué quieres registrar.")
+            return
+        action, _, period = command.partition(" ")
+        action = action.split("@", 1)[0]
+        if command == "uso" or action in {"/uso", "/consumo"}:
+            async with get_sessionmaker()() as session:
+                timezone = await agent_tools.local_timezone(session)
+            await self.send(agent_usage.monthly(self.agent.usage_path, timezone, period.strip()))
+            return
+        if command in CONFIRM:
+            if self.pending:
+                await self.save()
+            else:
+                await self.send("No hay movimientos pendientes de confirmar.")
+            return
+        if not text:
+            await self.send("No pude entender el mensaje. Envíamelo de nuevo.")
+            return
+        if len(text) + sum(len(item["content"]) for item in self.history) > MAX_SESSION_TEXT:
+            self.reset()
+            await self.send("La conversación llegó al límite. Envíame el pedido en partes.")
+            return
+
+        self.pending.clear()
+        self.confirm_message = None
+        self.choice_message = None
+        self.choices = ()
+        user_message = {"role": "user", "content": text}
+        messages = [*self.history, user_message]
+        async with get_sessionmaker()() as session:
+            current = await agent_tools.catalog(session)
+        try:
+            response = await self.process(current, messages)
+        except ProviderError as exc:
+            await self.send(str(exc))
+            return
+        except ValidationError as exc:
+            issue = exc.errors(include_url=False, include_input=False, include_context=False)[0]
+            field = str(issue["loc"][-1]) if issue["loc"] else "movimiento"
+            message = issue["msg"].removeprefix("Value error, ")
+            response = f"Hay un dato por revisar ({field}): {message} ¿Puedes aclararlo?"
+        except (KeyError, TypeError):
+            response = "No pude preparar la operación. ¿Puedes reformular el pedido?"
+        except ValueError as exc:
+            response = str(exc)
+        self.history.extend([user_message, {"role": "assistant", "content": response}])
+        await self.send(response, confirmation=bool(self.pending), choices=self.choices)
+
+    async def process(
+        self, current: agent_tools.Catalog, messages: list[dict[str, Any]]
+    ) -> str:
+        output = await self.agent.respond(current.context(), messages)
+        calls = [
+            (item["name"], json.loads(item["arguments"]))
+            for item in output if item["type"] == "function_call"
+        ]
+        for name, args in calls:
+            if name == agent_tools.BUTTONS:
+                return self.ask_with_buttons(args)
+        if len(calls) == 1 and calls[0][0] == agent_tools.REPORT:
+            return await agent_tools.report(calls[0][1])
+        if calls:
+            if any(name not in agent_tools.KINDS for name, _ in calls):
+                return "Pídeme el reporte y los registros en mensajes separados."
+            # Solo un lote completo y validado puede sustituir el resumen anterior.
+            self.pending = agent_tools.prepare(calls, current)
+            if all(entry.fecha == current.day for entry in self.pending):
+                date_text = f"hoy ({current.day:%d/%m/%Y})"
+                question = (
+                    f"¿Lo guardo con fecha de {date_text}?" if len(self.pending) == 1
+                    else f"¿Guardo todos los movimientos con fecha de {date_text}?"
+                )
+            else:
+                question = "¿Guardo los movimientos con las fechas indicadas?"
+            return agent_tools.preview(self.pending, current) + "\n\n" + question
+
+        response = "\n".join(
+            content["text"] for item in output if item["type"] == "message"
+            for content in item["content"] if content["type"] == "output_text"
+        ).strip()
+        return response or "No pude interpretar el pedido. ¿Puedes reformularlo?"
+
+    def ask_with_buttons(self, args: dict[str, Any]) -> str:
+        question = args["pregunta"].strip()
+        choices = tuple(str(item).strip() for item in args["opciones"])
+        if not 1 <= len(question) <= 240:
+            raise ValueError("¿Puedes aclarar qué opción quieres usar?")
+        if (
+            1 <= len(choices) <= 8
+            and all(1 <= len(choice) <= 60 for choice in choices)
+            and len({choice.casefold() for choice in choices}) == len(choices)
+        ):
+            self.choices = choices
+            return question
+        return question + " Puedes responder por escrito."
+
+    async def audio(self, media: dict[str, Any], *, voice: bool) -> None:
+        if media.get("file_size", 0) > 20_000_000:
+            await self.send("Telegram permite descargar audios de hasta 20 MB. Envíalo en partes.")
+            return
+        try:
+            audio = await self.api.download(media["file_id"])
+            transcript = await self.agent.transcribe(
+                audio, name=media.get("file_name") or ("voz.ogg" if voice else "audio.mp3"),
+                mime=media.get("mime_type") or ("audio/ogg" if voice else "audio/mpeg"),
+                seconds=media.get("duration", 0),
+            )
+        except ProviderError as exc:
+            await self.send(str(exc))
+            return
+        except TelegramError:
+            await self.send("No pude descargar el audio de Telegram. Intenta enviarlo de nuevo.")
+            return
+        await self.turn(transcript)
+
+    async def handle(self, update: dict[str, Any]) -> None:
+        callback = update.get("callback_query")
+        message = callback.get("message", {}) if callback else update.get("message", {})
+        chat = message.get("chat", {})
+        sender = (callback or message).get("from", {})
+        if chat.get("type") != "private" or chat.get("id") != self.chat_id:
+            return
+        if sender.get("id") != self.chat_id:
+            return
+        now = monotonic()
+        if now - self.last_turn > SESSION_IDLE:
+            self.reset()
+        self.last_turn = now
+
+        if callback:
+            message_id = message.get("message_id")
+            confirmation = self.confirm_message is not None and message_id == self.confirm_message
+            choice = self.choice_message is not None and message_id == self.choice_message
+            current = confirmation or choice
+            with suppress(TelegramError):
+                await self.api.call(
+                    "answerCallbackQuery", callback_query_id=callback["id"],
+                    **({} if current else {"text": "Este botón ya venció. Envíame un mensaje."}),
+                )
+            action = callback.get("data", "")
+            if confirmation and action == "agent:save":
+                await self.save()
+            elif confirmation and action == "agent:date":
+                question = "Dime la fecha correcta y a qué movimientos aplica."
+                if len(self.pending) == 1:
+                    question = "¿Qué fecha quieres usar para este movimiento?"
+                self.pending.clear()
+                self.confirm_message = None
+                self.history.append({"role": "assistant", "content": question})
+                await self.send(question)
+            elif confirmation and action == "agent:cancel":
+                await self.turn("/cancelar")
+            elif choice:
+                for index, option in enumerate(self.choices):
+                    if action == f"agent:pick:{index}":
+                        await self.turn("Elijo " + option)
+                        break
+        elif isinstance(message.get("text"), str):
+            text = message["text"]
+            target = (message.get("reply_to_message") or {}).get("message_id")
+            if (
+                text.casefold().strip().rstrip(".! ") in CONFIRM
+                and target is not None
+                and target != self.confirm_message
+            ):
+                await self.send("Confirma en el resumen más reciente.")
+                return
+            await self.turn(text)
+        elif message.get("voice"):
+            await self.audio(message["voice"], voice=True)
+        elif message.get("audio"):
+            await self.audio(message["audio"], voice=False)
+
+
+async def run_telegram(settings: Settings) -> None:
+    token = settings.telegram_bot_token.get_secret_value().strip()
+    chat_id = settings.telegram_allowed_chat_id.strip()
+    if not token and not chat_id:
+        return
+    valid_token = re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token)
+    valid_chat = re.fullmatch(r"[1-9][0-9]*", chat_id)
+    if not valid_token or not valid_chat:
+        logger.warning("Configura TELEGRAM_BOT_TOKEN y TELEGRAM_ALLOWED_CHAT_ID para Telegram.")
+        return
+
+    async with httpx.AsyncClient(timeout=40, trust_env=False) as client:
+        api = TelegramAPI(client, token)
+        agent = AgentAPI(
+            client, settings.openai_api_key.get_secret_value().strip(),
+            settings.elevenlabs_api_key.get_secret_value().strip(),
+            database_path(settings.database_url).parent / "telegram-api-usage.jsonl",
+        )
+        bot = MovementBot(api, int(chat_id), agent)
+        offset: int | None = None
+        connected = False
+        while True:
+            try:
+                updates = await api.call(
+                    "getUpdates", timeout=25, allowed_updates=["message", "callback_query"],
+                    **({"offset": offset} if offset is not None else {}),
+                )
+            except TelegramError as exc:
+                logger.warning("Bot de Telegram a la espera de conexión: %s", exc)
+                await asyncio.sleep(max(5, exc.retry_after))
+                continue
+            if not connected:
+                logger.info("Bot de Telegram conectado mediante long polling.")
+                connected = True
+                with suppress(TelegramError):
+                    await api.call(
+                        "setMyCommands", scope={"type": "chat", "chat_id": int(chat_id)},
+                        commands=[
+                            {"command": "start", "description": "Iniciar conversación"},
+                            {"command": "uso", "description": "Ver uso de las API del mes"},
+                            {"command": "cancelar", "description": "Cancelar los movimientos pendientes"},
+                        ],
+                    )
+            for update in updates:
+                try:
+                    await bot.handle(update)
+                except Exception as exc:
+                    logger.warning("No se pudo procesar la actualización de Telegram (%s).",
+                                   type(exc).__name__)
+                    with suppress(TelegramError):
+                        await bot.send("No pude completar la solicitud. Revisa el último mensaje.")
+                offset = update["update_id"] + 1

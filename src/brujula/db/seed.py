@@ -53,7 +53,7 @@ _DEFAULT_ENVELOPES: list[dict[str, object]] = [
 ]
 
 # Categorías de ingreso iniciales (editables desde el dashboard, igual que los sobres).
-_DEFAULT_INCOME_SOURCES: list[str] = ["trabajo", "proyecto_personal", "prestamo"]
+_DEFAULT_INCOME_SOURCES: list[str] = ["trabajo", "proyecto_personal", "prestamo", "comisiones"]
 
 _DEFAULT_ACCOUNTS: list[str] = [
     "Banco Guayaquil",
@@ -105,6 +105,10 @@ async def seed_if_empty(session: AsyncSession) -> bool:
         seeded = True
     elif not any(is_loan_category(name) for name in existing_sources):
         session.add(IncomeSource(nombre="prestamo"))
+        seeded = True
+
+    if existing_sources and "comisiones" not in existing_sources:
+        session.add(IncomeSource(nombre="comisiones"))
         seeded = True
 
     existing_accounts = set((await session.execute(select(Account.nombre))).scalars().all())

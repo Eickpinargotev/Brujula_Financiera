@@ -74,7 +74,7 @@ def reconcile(movements: Sequence[LoanMovement]) -> dict[int, LoanInfo]:
         if not key:
             continue
         queue = queues.setdefault(key, deque())
-        amount = round(float(mov.monto), 2)
+        amount = round(float(mov.monto) + float(getattr(mov, "comision_prestamo", 0)), 2)
         left = amount
         applied = 0.0
 

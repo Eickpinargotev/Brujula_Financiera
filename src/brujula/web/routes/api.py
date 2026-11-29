@@ -17,13 +17,14 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from brujula.db import repository as repo
-from brujula.db.models import Account, Movimiento, Transfer
+from brujula.db.models import Movimiento, Transfer
 from brujula.db.versions import record_version
 from brujula.domain import loans
 from brujula.domain.dates import today
+from brujula.services import movements
+from brujula.services.movement_inputs import MovimientoIn, TransferenciaIn
 from brujula.web import overview as overview_mod
 from brujula.web.auth import require_api_session
-from brujula.web.catalog import FUENTES_INGRESO
 from brujula.web.deps import get_session
 from brujula.web.schemas import (
     CategoriaIn,
@@ -35,9 +36,7 @@ from brujula.web.schemas import (
     FuenteUpdate,
     MetaIn,
     MetaUpdate,
-    MovimientoIn,
     ParametrosIn,
-    TransferenciaIn,
 )
 
 router = APIRouter(
@@ -69,6 +68,14 @@ def _mov_dict(
         "tipo": m.tipo,  # type: ignore[attr-defined]
         "fecha": m.fecha.isoformat(),  # type: ignore[attr-defined]
         "monto": round(m.monto, 2),  # type: ignore[attr-defined]
+        "comision_tipo": m.comision_tipo,
+        "impuesto_tipo": m.impuesto_tipo,
+        "comision": round(m.comision, 2),
+        "impuesto": round(m.impuesto, 2),
+        "comision_prestamo": round(m.comision_prestamo, 2),
+        "proveedor_comision": m.proveedor_comision,
+        "total": round(m.monto + (m.comision_prestamo if m.tipo == "ingreso"
+                                   else m.comision + m.impuesto), 2),
         "descripcion": m.descripcion,  # type: ignore[attr-defined]
         "sobre": m.sobre,  # type: ignore[attr-defined]
         # Alias que consume el dashboard: en la UI el sobre se llama "categoría".
@@ -142,6 +149,7 @@ async def borrar_historial(
     """Borra el historial de movimientos del rango; sin rango, TODO. Devuelve cuántos borró."""
     _validar_rango(desde, hasta)
     n = await repo.eliminar_movimientos(session, desde, hasta)
+    await movements.validar_excedente_prestamo(session, -1)
     await session.commit()
     return {"eliminados": n}
 
@@ -149,15 +157,13 @@ async def borrar_historial(
 @router.get("/catalogos")
 async def catalogos(session: SessionDep) -> dict[str, object]:
     """Opciones para los formularios: categorías de gasto y de ingreso, ambas desde BD."""
-    nombres = [e.nombre for e in await repo.listar_sobres(session)]
-    fuentes = [f.nombre for f in await repo.listar_fuentes(session)]
-    cuentas = await repo.listar_cuentas(session, incluir_inactivas=False)
+    nombres = await movements.expense_categories(session)
+    fuentes = await movements.income_sources(session)
+    cuentas = await movements.active_accounts(session)
     return {
         "sobres": nombres,  # nombre histórico del modelo
         "categorias": nombres,  # nombre de la UI
-        # Si el dueño borró todas, se cae a la enumeración del modelo para no dejar el
-        # formulario de ingresos sin opciones.
-        "fuentes_ingreso": fuentes or FUENTES_INGRESO,
+        "fuentes_ingreso": fuentes,
         "cuentas": [{"id": c.id, "nombre": c.nombre, "moneda": c.moneda} for c in cuentas],
     }
 
@@ -345,22 +351,6 @@ async def guardar_parametros(payload: ParametrosIn, session: SessionDep) -> dict
 # --- Cuentas ------------------------------------------------------------------------
 
 
-async def _cuenta_valida(
-    session: AsyncSession, account_id: int, *, activa: bool = True
-) -> Account:
-    account = await repo.obtener_cuenta(session, account_id)
-    if account is None:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Cuenta inexistente."
-        )
-    if activa and not account.activa:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="La cuenta está inactiva.",
-        )
-    return account
-
-
 @router.get("/cuentas")
 async def listar_cuentas(session: SessionDep) -> dict[str, object]:
     items = await repo.saldos_cuentas(session)
@@ -421,7 +411,7 @@ async def editar_cuenta(
 async def conciliar_cuenta(
     account_id: int, payload: ConciliacionIn, session: SessionDep
 ) -> dict[str, object]:
-    await _cuenta_valida(session, account_id, activa=False)
+    await movements.cuenta_valida(session, account_id, activa=False)
     adjustment = await repo.conciliar_cuenta(
         session,
         account_id=account_id,
@@ -445,7 +435,7 @@ async def conciliar_cuenta(
 async def listar_conciliaciones(
     account_id: int, session: SessionDep
 ) -> list[dict[str, object]]:
-    await _cuenta_valida(session, account_id, activa=False)
+    await movements.cuenta_valida(session, account_id, activa=False)
     return [
         {
             "id": a.id,
@@ -457,22 +447,17 @@ async def listar_conciliaciones(
     ]
 
 
-async def _validar_transferencia(payload: TransferenciaIn, session: AsyncSession) -> None:
-    if payload.source_account_id == payload.destination_account_id:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="La cuenta de origen y destino deben ser distintas.",
-        )
-    await _cuenta_valida(session, payload.source_account_id)
-    await _cuenta_valida(session, payload.destination_account_id)
-
-
 def _transfer_dict(t: object, names: dict[int, str]) -> dict[str, object]:
     return {
         "version": record_version(cast(Transfer, t)),
         "id": t.id,  # type: ignore[attr-defined]
         "fecha": t.fecha.isoformat(),  # type: ignore[attr-defined]
         "monto": round(t.monto, 2),  # type: ignore[attr-defined]
+        "comision_tipo": t.comision_tipo,
+        "impuesto_tipo": t.impuesto_tipo,
+        "comision": round(t.comision, 2),
+        "impuesto": round(t.impuesto, 2),
+        "total": round(t.monto + t.comision + t.impuesto, 2),
         "descripcion": t.descripcion,  # type: ignore[attr-defined]
         "source_account_id": t.source_account_id,  # type: ignore[attr-defined]
         "source_account": names.get(t.source_account_id, ""),  # type: ignore[attr-defined]
@@ -500,8 +485,7 @@ async def listar_transferencias(
 async def crear_transferencia(
     payload: TransferenciaIn, session: SessionDep
 ) -> dict[str, object]:
-    await _validar_transferencia(payload, session)
-    transfer = await repo.crear_transferencia(session, **payload.model_dump())
+    transfer = await movements.create_transfer(session, payload)
     await session.commit()
     names = {a.id: a.nombre for a in await repo.listar_cuentas(session)}
     return _transfer_dict(transfer, names)
@@ -512,7 +496,7 @@ async def editar_transferencia(
     transfer_id: int, payload: TransferenciaIn, session: SessionDep, request: Request
 ) -> dict[str, bool]:
     await _check_version(session, Transfer, transfer_id, request)
-    await _validar_transferencia(payload, session)
+    await movements.validar_transferencia(payload, session)
     ok = await repo.actualizar_transferencia(session, transfer_id, payload.model_dump())
     if not ok:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No existe")
@@ -668,7 +652,9 @@ async def reporte(
     names = {a.id: a.nombre for a in await repo.listar_cuentas(session)}
     writer.writerow([
         "Fecha", "Tipo", "Monto", "Detalle", "Categoría", "Fuente",
-        "Cuenta origen", "Cuenta destino",
+        "Cuenta origen", "Cuenta destino", "Comisión", "Impuesto",
+        "Comisión préstamo", "Origen comisión", "Total efectivo",
+        "Tipo comisión", "Tipo impuesto",
     ])
     rows: list[tuple[date, int, list[str]]] = []
     for m in movs:
@@ -676,6 +662,9 @@ async def reporte(
             m.fecha.isoformat(), m.tipo, f"{m.monto:.2f}", m.descripcion,
             m.sobre or "", m.fuente_ingreso or "",
             names.get(m.account_id, "") if m.account_id is not None else "", "",
+            f"{m.comision:.2f}", f"{m.impuesto:.2f}", f"{m.comision_prestamo:.2f}",
+            m.proveedor_comision or "", str(_mov_dict(m)["total"]),
+            m.comision_tipo or "", m.impuesto_tipo or "",
         ]))
     if tipo is None:
         for t in await repo.listar_transferencias(session, desde=desde, hasta=hasta):
@@ -683,6 +672,9 @@ async def reporte(
                 t.fecha.isoformat(), "transferencia", f"{t.monto:.2f}", t.descripcion,
                 "", "", names.get(t.source_account_id, ""),
                 names.get(t.destination_account_id, ""),
+                f"{t.comision:.2f}", f"{t.impuesto:.2f}", "0.00", "",
+                f"{t.monto + t.comision + t.impuesto:.2f}",
+                t.comision_tipo or "", t.impuesto_tipo or "",
             ]))
     for _, _, row in sorted(rows, key=lambda item: (item[0], item[1])):
         writer.writerow(row)
@@ -694,50 +686,10 @@ async def reporte(
     )
 
 
-def _normalizar_mov(payload: MovimientoIn) -> dict[str, object]:
-    """Aplica defaults sensatos según el tipo (compartido por crear y editar)."""
-    sobre = payload.categoria or payload.sobre
-    fuente = payload.fuente_ingreso
-    if payload.tipo == "gasto":
-        sobre = sobre or "ahorro"  # catch-all si no se indica sobre
-        fuente = None
-    else:  # ingreso
-        fuente = fuente or "trabajo"
-        sobre = None
-    return {
-        "tipo": payload.tipo,
-        "monto": payload.monto,
-        "fecha": payload.fecha,
-        "descripcion": payload.descripcion,
-        "sobre": sobre,
-        "fuente_ingreso": fuente,
-        "comercio": payload.comercio,
-        "account_id": payload.account_id,
-    }
-
-
-async def _validar_excedente_prestamo(session: AsyncSession, mov_id: int) -> None:
-    """Bloquea un pago que cancela una deuda y ademas abriria saldo inverso."""
-    historial = await repo.todos_movimientos_cronologicos(session)
-    info = loans.reconcile(historial).get(mov_id)
-    if info and info["aplicado"] > 0.005 and info["original"] > 0.005:
-        excedente = info["original"]
-        await session.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=(
-                f"El pago supera la deuda pendiente por ${excedente:.2f}. "
-                "Registra el pago exacto y el excedente como otro préstamo."
-            ),
-        )
-
-
 @router.post("/movimientos", status_code=status.HTTP_201_CREATED)
 async def crear(payload: MovimientoIn, session: SessionDep) -> dict[str, object]:
     """Crea un movimiento manual. Aplica defaults sensatos según el tipo."""
-    account = await _cuenta_valida(session, payload.account_id)
-    mov = await repo.add_movimiento(session, **_normalizar_mov(payload))  # type: ignore[arg-type]
-    await _validar_excedente_prestamo(session, mov.id)
+    mov, account = await movements.create_movement(session, payload)
     await session.commit()
     return _mov_dict(mov, account_names={account.id: account.nombre})
 
@@ -748,11 +700,11 @@ async def editar(
 ) -> dict[str, bool]:
     """Edita un movimiento existente (reemplaza sus campos)."""
     await _check_version(session, Movimiento, mov_id, request)
-    await _cuenta_valida(session, payload.account_id)
-    ok = await repo.actualizar_movimiento(session, mov_id, _normalizar_mov(payload))
+    await movements.cuenta_valida(session, payload.account_id)
+    ok = await repo.actualizar_movimiento(session, mov_id, movements.normalizar_mov(payload))
     if not ok:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No existe")
-    await _validar_excedente_prestamo(session, mov_id)
+    await movements.validar_excedente_prestamo(session, mov_id)
     await session.commit()
     return {"ok": True}
 
@@ -763,6 +715,7 @@ async def eliminar(mov_id: int, session: SessionDep) -> dict[str, bool]:
     ok = await repo.eliminar_movimiento(session, mov_id)
     if not ok:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No existe")
+    await movements.validar_excedente_prestamo(session, mov_id)
     await session.commit()
     return {"ok": True}
 

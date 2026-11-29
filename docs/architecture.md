@@ -8,9 +8,9 @@ contenedor y un dashboard web sobre un núcleo de dominio y una base de datos lo
 ## Diagrama lógico
 
 ```
-Navegador ──► web/ (FastAPI + login) ──► domain/ ──► db/ (SQLite)
-                                                       │
-                                             /data/brujula.db
+Navegador ─► web/ (FastAPI + login) ────┐
+                                       ├─► services/ ─► domain/ y db/ (SQLite)
+Telegram ◄─► integrations/ (opcional) ──┘                              /data/brujula.db
 ```
 
 ## Un solo proceso
@@ -18,7 +18,9 @@ Navegador ──► web/ (FastAPI + login) ──► domain/ ──► db/ (SQLi
 `main.py` crea la app de FastAPI y prepara la base de datos durante el arranque. Así:
 
 - No hay multi-contenedor (encaja con "App" de EasyPanel).
-- No hay integraciones externas obligatorias.
+- Telegram es opcional. FastAPI inicia una tarea de long polling tras preparar la
+  base y la detiene al cerrar el proceso. El dashboard y el bot comparten el
+  bloqueo de escritura de SQLite y el respaldo previo a cada escritura.
 
 ## Capas y dependencias
 
@@ -28,8 +30,9 @@ Navegador ──► web/ (FastAPI + login) ──► domain/ ──► db/ (SQLi
 | `core/` | Seguridad, logging, utilidades | config |
 | `db/` | Engine, modelos, repositorios | config, core |
 | `domain/` | **Lógica financiera pura** (sin IO) | (datos planos) |
-| `services/` | Reportes y servicios internos | config, core |
-| `web/` | Adaptador dashboard | domain, db, core, config |
+| `services/` | Reportes, modelos de entrada y registro de movimientos | config, core, domain, db |
+| `web/` | Adaptador dashboard | services, domain, db, core, config |
+| `integrations/` | Bot guiado de Telegram | services, domain, db, config |
 
 Regla: **el dominio no depende de nada de infraestructura**. Toda la matemática vive en
 `domain/` y es 100 % testeable.

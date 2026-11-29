@@ -47,4 +47,5 @@ recovery/
 tests/
 docs/
 *.md
+!src/brujula/integrations/telegram-agent.md
 Makefile

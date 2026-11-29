@@ -145,6 +145,14 @@ class Movimiento(Base):
     monto: Mapped[float] = mapped_column(Float)
     descripcion: Mapped[str] = mapped_column(String)
 
+    # Importes adicionales: el monto histórico siempre conserva el importe base.
+    comision: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
+    impuesto: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
+    comision_tipo: Mapped[str | None] = mapped_column(String, nullable=True)
+    impuesto_tipo: Mapped[str | None] = mapped_column(String, nullable=True)
+    comision_prestamo: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
+    proveedor_comision: Mapped[str | None] = mapped_column(String, nullable=True)
+
     # Solo en gastos:
     sobre: Mapped[str | None] = mapped_column(String, nullable=True)
     # Solo en ingresos:
@@ -178,6 +186,10 @@ class Transfer(Base):
     __tablename__ = "transfers"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    comision: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
+    impuesto: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
+    comision_tipo: Mapped[str | None] = mapped_column(String, nullable=True)
+    impuesto_tipo: Mapped[str | None] = mapped_column(String, nullable=True)
     source_account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id"), index=True)
     destination_account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id"), index=True)
     fecha: Mapped[date] = mapped_column(Date)

@@ -82,6 +82,26 @@ async def _migrate_account_id(engine: AsyncEngine) -> None:
             logger.info("Migración: columna 'account_id' añadida a 'movimientos'.")
 
 
+async def _migrate_charges(engine: AsyncEngine) -> None:
+    """Migración aditiva e idempotente: nunca recalcula ni reescribe importes históricos."""
+    async with engine.begin() as conn:
+        for table in ("movimientos", "transfers"):
+            cols = await _table_columns(conn, table)
+            if not cols:
+                continue
+            fields = {"comision": "FLOAT NOT NULL DEFAULT 0",
+                      "impuesto": "FLOAT NOT NULL DEFAULT 0",
+                      "comision_tipo": "VARCHAR", "impuesto_tipo": "VARCHAR"}
+            if table == "movimientos":
+                fields.update(comision_prestamo="FLOAT NOT NULL DEFAULT 0",
+                              proveedor_comision="VARCHAR")
+            for name, sql_type in fields.items():
+                if name not in cols:
+                    await conn.exec_driver_sql(
+                        f"ALTER TABLE {table} ADD COLUMN {name} {sql_type}"
+                    )
+
+
 async def _migrate_account_balances(session: AsyncSession) -> bool:
     """Asigna el histórico a Guayaquil y ancla los saldos reales una sola vez."""
     marker = await session.get(Parameter, "accounts_v1_migrated")
@@ -170,6 +190,7 @@ async def bootstrap_database(settings: Settings) -> None:
     await _migrate_goal_commitment_fields(engine)
     await create_all(engine)
     await _migrate_account_id(engine)
+    await _migrate_charges(engine)
 
     sessionmaker = get_sessionmaker(settings)
     async with sessionmaker() as session:
