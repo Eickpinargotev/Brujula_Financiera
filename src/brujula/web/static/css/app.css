@@ -919,7 +919,7 @@ body.private .chart { filter: blur(11px); -webkit-filter: blur(11px); pointer-ev
   }
   .mov-row {
     display: grid; grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-areas: "detail amount" "category date" "account actions";
+    grid-template-areas: "detail detail" "category amount" "account date" "actions actions";
     align-items: center; gap: 4px 12px;
     padding: 10px 0; border-top: 1px solid var(--stroke);
   }
@@ -928,10 +928,10 @@ body.private .chart { filter: blur(11px); -webkit-filter: blur(11px); pointer-ev
   .mov-table .empty { display: block; }
   .mov-date { grid-area: date; text-align: right; color: var(--muted); }
   .mov-detail { grid-area: detail; }
-  .mov-detail-trigger { min-height: 40px; font-weight: 600; }
+  .mov-detail-trigger { min-height: 40px; font-size: .95rem; font-weight: 600; }
   .mov-category { grid-area: category; }
   .mov-account { grid-area: account; color: var(--muted); }
-  .mov-table .num { grid-area: amount; font-weight: 650; }
+  .mov-table .num { grid-area: amount; font-size: .95rem; font-weight: 650; }
   .mov-row-actions { grid-area: actions; }
   .mov-row-actions button { width: 44px; height: 44px; }
 }

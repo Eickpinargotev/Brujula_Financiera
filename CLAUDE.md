@@ -164,8 +164,8 @@ src/brujula/
   - **Presets del periodo:** Mes pasado · Último mes · Todo · Personalizado (en ese orden).
   - **KPIs:** Ingreso · Gasto · **Balance** (ingreso − gasto, con `prestado` histórico como
     nota) · Tasa de ahorro (balance / ingreso). La tarjeta de Insights se quitó (29/07/2026).
-  - **Movimientos y Reportes** usan los mismos presets de datos: Último mes · Todo ·
-    Personalizado (Reportes conserva además "Últimos 3 meses").
+  - **Movimientos** abre por defecto en el mes calendario actual según la fecha local de
+    Brújula. El selector conserva el acceso a otros meses con movimientos.
   - `static_v` (cache-busting de CSS/JS): en producción es el sello del arranque; en
     desarrollo es el mtime más reciente de `web/static/`, para que editar CSS/JS se vea
     al recargar sin reiniciar el contenedor.

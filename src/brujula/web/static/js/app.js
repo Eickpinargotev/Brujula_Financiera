@@ -10,10 +10,14 @@ const MESES = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "o
 
 /* Preferencias locales de este navegador (no salen del dispositivo). */
 const PREFS_KEY = "brujula.prefs";
-const PREFS_DEF = { privado: true, autorefresh: true, rango: "mes" };
+const PREFS_DEF = { privado: true, autorefresh: true, rango: "mes_actual" };
 const TOAST_DURATION_MS = 7000;
 function loadPrefs() {
-  try { return { ...PREFS_DEF, ...JSON.parse(localStorage.getItem(PREFS_KEY) || "{}") }; }
+  try {
+    const prefs = { ...PREFS_DEF, ...JSON.parse(localStorage.getItem(PREFS_KEY) || "{}") };
+    if (prefs.rango === "mes") prefs.rango = "mes_actual";
+    return prefs;
+  }
   catch (_) { return { ...PREFS_DEF }; }
 }
 function savePrefs(p) {
@@ -27,7 +31,7 @@ const state = {
   editId: null, editKind: null, prefs: loadPrefs(),
   // Periodo del Resumen: arranca en el último mes CON datos.
   resRange: { preset: "mes", desde: null, hasta: null },
-  movRange: { preset: "mes", desde: null, hasta: null },
+  movRange: { preset: "mes_actual", desde: null, hasta: null },
   repRange: { preset: "mes", desde: null, hasta: null },
   dias: { dias: [], meses: [], primero: null, ultimo: null,
     primero_contable: null, ultimo_contable: null, total: 0 },
@@ -1054,7 +1058,7 @@ function updateRangeLabels(pfx) {
     const active = b.dataset.preset === r.preset;
     b.classList.toggle("active", active);
     b.setAttribute("aria-pressed", String(active));
-    b.disabled = state.diasSet.size === 0;
+    b.disabled = b.dataset.preset !== "mes_actual" && state.diasSet.size === 0;
   });
 }
 
@@ -1081,6 +1085,7 @@ function movPresetRange(preset) {
 }
 function rangeFromData(preset, primero, ultimo) {
   const hoy = state.overview ? state.overview.hoy : new Date().toISOString().slice(0, 10);
+  if (preset === "mes_actual") return { desde: primerDia(hoy), hasta: finDeMes(hoy) };
   const ref = ultimo || hoy;
   if (preset === "dia") return { desde: ref, hasta: ref };
   if (preset === "todo") return { desde: primero || primerDia(ref), hasta: ultimo || ref };
@@ -1267,7 +1272,7 @@ async function init() {
   } catch (e) { return; }
   setTipo("gasto");
   document.body.classList.toggle("private", !!state.prefs.privado);
-  state.movRange.preset = state.prefs.rango === "todo" ? "todo" : "mes";
+  state.movRange.preset = state.prefs.rango === "todo" ? "todo" : "mes_actual";
   $$("#mov-range-seg .seg-btn").forEach((b) =>
     b.classList.toggle("active", b.dataset.preset === state.movRange.preset));
 
