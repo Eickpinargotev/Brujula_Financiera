@@ -10,7 +10,7 @@ from .agent_tools import REVIEW, REVIEW_TOOL, TOOLS
 from .agent_usage import MODEL, openai_usage, record
 
 PROMPT = Path(__file__).with_name("telegram-agent.md")
-STT_MODEL = "scribe_v2"
+STT_MODEL = "scribe_v3"
 
 
 class ProviderError(RuntimeError):

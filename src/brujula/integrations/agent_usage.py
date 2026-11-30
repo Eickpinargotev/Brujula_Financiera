@@ -12,8 +12,8 @@ from zoneinfo import ZoneInfo
 
 logger = logging.getLogger(__name__)
 MODEL = "gpt-6-luna"
-# Precio público de referencia de Scribe por hora, https://elevenlabs.io/pricing/api
-SCRIBE_USD_PER_HOUR = Decimal("0.22")
+# Precio público de referencia para audio grabado, https://elevenlabs.io/pricing/api
+SCRIBE_USD_PER_HOUR = Decimal("0.20")
 MONTH_NAMES = (
     "enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto",
     "septiembre", "octubre", "noviembre", "diciembre",

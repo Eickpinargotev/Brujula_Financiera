@@ -68,7 +68,7 @@ directamente y devuelven el total y el desglose de las categorías con gastos.
 La consulta y las conversaciones del bot se cierran tras tres minutos sin respuesta.
 
 El [prompt editable](src/brujula/integrations/telegram-agent.md) se lee en cada
-consulta. El bot usa GPT-6 Luna con razonamiento desactivado y Scribe v2 para
+consulta. El bot usa GPT-6 Luna con razonamiento desactivado y Scribe v3 para
 audio. Telegram aloja el mensaje original, ElevenLabs recibe el archivo de audio
 y OpenAI recibe el texto o transcripción y el catálogo necesario. Las respuestas
 se solicitan con `store=false`. El contexto de trabajo se limpia al guardar,

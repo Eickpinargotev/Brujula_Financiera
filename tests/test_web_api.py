@@ -1128,7 +1128,7 @@ def test_telegram_uso_mensual_en_horario_de_guayaquil(tmp_path: Path) -> None:
         "at": "2026-11-01T05:00:00+00:00",
     })
     october = monthly(path, "America/Guayaquil", "octubre de 2026")
-    assert "octubre de 2026" in october and "Total estimado: USD 0.22000000" in october
+    assert "octubre de 2026" in october and "Total estimado: USD 0.20000000" in october
     november = monthly(path, "America/Guayaquil", "2026-11")
     assert "noviembre de 2026" in november and "Total estimado: USD 0.00006000" in november
     assert "Sin consumo registrado" in monthly(path, "America/Guayaquil", "2026-09")
@@ -1175,7 +1175,7 @@ async def test_telegram_agente_audio_botones_registro_y_reporte(
         if url.endswith("/abc.ogg"):
             return httpx.Response(200, content=b"fake-telegram-voice")
         if url.endswith("/speech-to-text"):
-            assert b"scribe_v2" in request.content and b"fake-telegram-voice" in request.content
+            assert b"scribe_v3" in request.content and b"fake-telegram-voice" in request.content
             return httpx.Response(200, json={"text": "La nota de voz del gasto"}, headers={
                 "request-id": "eleven_test", "character-cost": "12",
             })
