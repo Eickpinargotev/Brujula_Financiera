@@ -49,6 +49,25 @@ desarrollo/despliegue en [`CLAUDE.md`](CLAUDE.md).
 Comandos útiles en el [`Makefile`](Makefile) (`make logs`, `make sh`, `make down`,
 `make test`, `make lint`).
 
+## Proyectos
+
+En **Proyectos**, crea un proyecto y consulta su resultado en **Este mes** o
+**Todo el historial**. En **Movimientos**, elige **Proyecto personal** para
+asignar un ingreso a un proyecto. Los gastos de **Inversión** requieren proyecto;
+en las demás categorías de gasto que admiten proyectos, la asignación es opcional.
+También puedes asignar movimientos existentes desde su formulario de edición.
+
+Abre **Suscripciones** en la ficha del proyecto para ver su estado. Admiten
+frecuencia mensual o anual y parten del primer
+vencimiento pendiente que indiques. **Marcar pagada** registra el gasto en
+Movimientos como inversión del proyecto con la fecha de pago que elijas y programa el próximo vencimiento.
+Eliminar el último pago desde **Movimientos** revierte ese gasto y restaura su vencimiento.
+**Cancelar suscripción** detiene sus renovaciones y avisos. Si Telegram está
+configurado, Brújula avisa al chat autorizado tres días antes del vencimiento.
+Si el aviso sigue pendiente tras el vencimiento, lo envía cuando se recupera la
+conexión. Define `DASHBOARD_PUBLIC_URL` con la URL HTTPS del dashboard para
+incluir **Abrir proyecto** en el aviso.
+
 ## Registrar por Telegram
 
 Configura `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALLOWED_CHAT_ID`, `OPENAI_API_KEY` y

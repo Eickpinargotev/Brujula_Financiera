@@ -22,6 +22,8 @@ Evita volver a preguntar por la cuenta si la persona ya la indicó.
   «Compra de reloj» como descripción. Puedes usar la categoría personal cuando
   quede claro que la compra fue para la persona. Si tienes dudas sobre la
   categoría, pregunta y muestra las opciones más relevantes.
+- **Inversión.** Indica que se registra en Movimientos, donde se elige el proyecto.
+  Si hay otros movimientos en el mismo pedido, continúa con ellos.
 - **Playzone.** Usa Playzone para gastos con la novia. Si pagó por ambos, su
   propia parte también va en Playzone. Respeta una indicación expresa como
   «pon este gasto como Playzone». Usa el nombre que aparezca en el catálogo y

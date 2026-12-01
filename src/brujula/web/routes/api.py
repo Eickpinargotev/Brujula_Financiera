@@ -16,13 +16,14 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response,
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from brujula.db import projects as project_repo
 from brujula.db import repository as repo
-from brujula.db.models import Movimiento, Transfer
+from brujula.db.models import Movimiento, ProjectMovement, Transfer
 from brujula.db.versions import record_version
 from brujula.domain import loans
 from brujula.domain.dates import month_bounds, today
-from brujula.services import movements
-from brujula.services.movement_inputs import MovimientoIn, TransferenciaIn
+from brujula.services import movements, projects
+from brujula.services.movement_inputs import TransferenciaIn
 from brujula.web import overview as overview_mod
 from brujula.web.auth import require_api_session
 from brujula.web.deps import get_session
@@ -30,6 +31,7 @@ from brujula.web.schemas import (
     CategoriaIn,
     CategoriaUpdate,
     ConciliacionIn,
+    DashboardMovementIn,
     CuentaIn,
     CuentaUpdate,
     FuenteIn,
@@ -152,6 +154,8 @@ async def borrar_historial(
 ) -> dict[str, int]:
     """Borra el historial de movimientos del rango; sin rango, TODO. Devuelve cuántos borró."""
     _validar_rango(desde, hasta)
+    if await project_repo.has_payments(session, desde, hasta):
+        raise HTTPException(409, "El periodo incluye pagos de suscripción. Corrígelos desde Proyectos.")
     n = await repo.eliminar_movimientos(session, desde, hasta)
     await movements.validar_excedente_prestamo(session, -1)
     await session.commit()
@@ -168,7 +172,11 @@ async def catalogos(session: SessionDep) -> dict[str, object]:
         "sobres": nombres,  # nombre histórico del modelo
         "categorias": nombres,  # nombre de la UI
         "fuentes_ingreso": fuentes,
+        "categorias_prestamo": sorted({name for name in (*nombres, *fuentes)
+                                       if loans.is_loan_category(name)}),
         "cuentas": [{"id": c.id, "nombre": c.nombre, "moneda": c.moneda} for c in cuentas],
+        "proyectos": [{"id": project.id, "nombre": project.name}
+                      for project in await project_repo.list_projects(session)],
     }
 
 
@@ -568,7 +576,15 @@ async def listar(
     if prestamos is not None:
         movs = [m for m in movs if (m.id in loan_meta) is prestamos]
     names = {a.id: a.nombre for a in await repo.listar_cuentas(session)}
-    return [_mov_dict(m, loan_meta, names) for m in movs]
+    links = await project_repo.movement_links(session, [m.id for m in movs])
+    return [
+        {
+            **_mov_dict(m, loan_meta, names),
+            "project_id": links[m.id].project_id if m.id in links else None,
+            "subscription_payment": m.id in links and links[m.id].subscription_id is not None,
+        }
+        for m in movs
+    ]
 
 
 @router.get("/prestamos")
@@ -691,31 +707,63 @@ async def reporte(
 
 
 @router.post("/movimientos", status_code=status.HTTP_201_CREATED)
-async def crear(payload: MovimientoIn, session: SessionDep) -> dict[str, object]:
+async def crear(payload: DashboardMovementIn, session: SessionDep) -> dict[str, object]:
     """Crea un movimiento manual. Aplica defaults sensatos según el tipo."""
-    mov, account = await movements.create_movement(session, payload)
+    mov, account = await movements.create_movement(session, payload, project_id=payload.project_id)
+    await projects.assign_dashboard_movement(session, mov.id, payload, payload.project_id, None)
     await session.commit()
-    return _mov_dict(mov, account_names={account.id: account.nombre})
+    return {**_mov_dict(mov, account_names={account.id: account.nombre}),
+            "project_id": payload.project_id, "subscription_payment": False}
 
 
 @router.put("/movimientos/{mov_id}")
 async def editar(
-    mov_id: int, payload: MovimientoIn, session: SessionDep, request: Request
+    mov_id: int, payload: DashboardMovementIn, session: SessionDep, request: Request
 ) -> dict[str, bool]:
     """Edita un movimiento existente (reemplaza sus campos)."""
     await _check_version(session, Movimiento, mov_id, request)
+    link = await session.get(ProjectMovement, mov_id)
+    explicit_project = "project_id" in payload.model_fields_set
+    project_id = payload.project_id if explicit_project else (link.project_id if link else None)
+    movements.validate_investment_project(payload, project_id)
+    if link:
+        category = (payload.categoria or payload.sobre) if payload.tipo == "gasto" else (
+            payload.fuente_ingreso
+        )
+        detaching = explicit_project and payload.project_id is None
+        subscription_payment = link.subscription_id is not None
+        if (loans.is_loan_category(category) and (subscription_payment or not detaching)
+                or subscription_payment and payload.tipo != "gasto"):
+            raise HTTPException(409, "El tipo elegido no corresponde al movimiento del proyecto.")
     await movements.cuenta_valida(session, payload.account_id)
     ok = await repo.actualizar_movimiento(session, mov_id, movements.normalizar_mov(payload))
     if not ok:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No existe")
+    if explicit_project:
+        await projects.assign_dashboard_movement(session, mov_id, payload, payload.project_id, link)
     await movements.validar_excedente_prestamo(session, mov_id)
     await session.commit()
     return {"ok": True}
 
 
+@router.get("/movimientos/{mov_id}/suscripcion")
+async def payment_due(mov_id: int, session: SessionDep) -> dict[str, date | None]:
+    link = await session.get(ProjectMovement, mov_id)
+    return {"due": link.due_date if link else None}
+
+
 @router.delete("/movimientos/{mov_id}")
-async def eliminar(mov_id: int, session: SessionDep) -> dict[str, bool]:
+async def eliminar(
+    mov_id: int, session: SessionDep, deshacer_pago: bool = False,
+) -> dict[str, bool]:
     """Elimina un movimiento por id."""
+    link = await session.get(ProjectMovement, mov_id)
+    if link and link.subscription_id is not None:
+        if not deshacer_pago:
+            raise HTTPException(409, "Confirma que quieres reabrir el vencimiento de esta suscripción.")
+        await projects.revert_payment(session, link)
+        await session.commit()
+        return {"ok": True}
     ok = await repo.eliminar_movimiento(session, mov_id)
     if not ok:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No existe")

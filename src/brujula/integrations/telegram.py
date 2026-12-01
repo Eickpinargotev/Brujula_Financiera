@@ -21,6 +21,7 @@ from brujula.domain.dates import month_bounds, today
 
 from . import agent_tools, agent_usage, telegram_history
 from .agent_api import AgentAPI, ProviderError
+from .subscription_reminders import run_reminders
 from .telegram_api import TelegramAPI, TelegramError
 
 logger = logging.getLogger(__name__)
@@ -440,6 +441,7 @@ async def run_telegram(settings: Settings) -> None:
         bot = MovementBot(api, int(chat_id), agent, data_dir / telegram_history.FILENAME)
         offset: int | None = None
         connected = False
+        reminders = asyncio.create_task(run_reminders(api, int(chat_id), settings.dashboard_public_url))
         try:
             while True:
                 try:
@@ -476,3 +478,6 @@ async def run_telegram(settings: Settings) -> None:
                     offset = update["update_id"] + 1
         finally:
             bot.stop_idle_timer()
+            reminders.cancel()
+            with suppress(asyncio.CancelledError):
+                await reminders

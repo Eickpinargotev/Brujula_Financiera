@@ -15,6 +15,7 @@ from brujula.db import repository
 from brujula.db.engine import get_sessionmaker
 from brujula.db.models import Parameter
 from brujula.db.writes import backup_before_write, write_lock
+from brujula.domain.categories import is_investment_category
 from brujula.domain.dates import DEFAULT_TZ, today
 from brujula.domain.loans import is_loan_category
 from brujula.services import movements
@@ -179,6 +180,8 @@ def validate_catalog(payload: Payload, current: Catalog) -> None:
         account_ids = (payload.source_account_id, payload.destination_account_id)
     else:
         account_ids = (payload.account_id,)
+        if payload.tipo == "gasto" and is_investment_category(payload.categoria or payload.sobre):
+            raise ValueError("Registra esta inversión en Movimientos y selecciona un proyecto.")
         if payload.tipo == "gasto" and payload.categoria not in current.categories:
             raise ValueError("¿Qué categoría de gasto del catálogo debo usar?")
         if payload.tipo == "ingreso" and payload.fuente_ingreso not in current.sources:

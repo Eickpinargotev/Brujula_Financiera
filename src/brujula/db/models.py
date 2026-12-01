@@ -9,7 +9,19 @@ from __future__ import annotations
 
 from datetime import date, datetime
 
-from sqlalchemy import Boolean, Date, DateTime, Float, ForeignKey, Integer, String, func
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    Date,
+    DateTime,
+    Float,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Integer,
+    String,
+    UniqueConstraint,
+    func,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -109,7 +121,7 @@ class IncomeSource(Base):
 
 
 class Account(Base):
-    """Lugar real donde se mantiene dinero (banco, billetera o exchange)."""
+    """Lugar real donde se mantiene dinero, incluido el efectivo."""
 
     __tablename__ = "accounts"
 
@@ -165,6 +177,53 @@ class Movimiento(Base):
     )
     grupo_id: Mapped[int | None] = mapped_column(ForeignKey("operaciones.id"), nullable=True)
     creado_en: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+
+class Project(Base):
+    __tablename__ = "projects"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(collation="NOCASE"), unique=True)
+
+
+class ProjectSubscription(Base):
+    __tablename__ = "project_subscriptions"
+    __table_args__ = (
+        UniqueConstraint("id", "project_id"),
+        CheckConstraint("amount_cents > 0"),
+        CheckConstraint("frequency IN ('mensual', 'anual')"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id"), index=True)
+    name: Mapped[str]
+    amount_cents: Mapped[int]
+    account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id"))
+    category: Mapped[str]
+    frequency: Mapped[str]
+    first_due: Mapped[date]
+    next_due: Mapped[date]
+    cancelled: Mapped[bool] = mapped_column(default=False)
+    reminder_due: Mapped[date | None]
+
+
+class ProjectMovement(Base):
+    __tablename__ = "project_movements"
+    __table_args__ = (
+        UniqueConstraint("subscription_id", "due_date"),
+        CheckConstraint("(subscription_id IS NULL) = (due_date IS NULL)"),
+        ForeignKeyConstraint(
+            ["subscription_id", "project_id"],
+            ["project_subscriptions.id", "project_subscriptions.project_id"],
+        ),
+    )
+
+    movement_id: Mapped[int] = mapped_column(
+        ForeignKey("movimientos.id", ondelete="CASCADE"), primary_key=True
+    )
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id"), index=True)
+    subscription_id: Mapped[int | None]
+    due_date: Mapped[date | None]
 
 
 class AccountAdjustment(Base):

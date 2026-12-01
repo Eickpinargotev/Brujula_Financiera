@@ -14,7 +14,7 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
 from brujula.config.settings import Settings
-from brujula.web.routes import api, pages
+from brujula.web.routes import api, pages, projects
 from brujula.web.templating import BASE_DIR, templates
 
 
@@ -47,3 +47,4 @@ def register_web(app: FastAPI, settings: Settings) -> None:
     app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
     app.include_router(pages.router)
     app.include_router(api.router)
+    app.include_router(projects.router)

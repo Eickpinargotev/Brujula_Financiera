@@ -200,8 +200,10 @@ function renderMovTable() {
   tb.innerHTML = state.movs.map((m) => {
     const transfer = m.tipo === "transferencia";
     const etiqueta = transfer ? `<span class="pill">transferencia</span>` : m.tipo === "gasto"
-      ? `<span class="pill">${esc(m.categoria || "—")}</span>`
-      : `<span class="pill">${esc(m.fuente_ingreso || "ingreso")}</span>`;
+      ? `<span class="pill">${esc(expenseCategoryLabel(m.categoria || "—"))}</span>`
+      : `<span class="pill">${esc(incomeCategoryLabel(m.fuente_ingreso || "ingreso"))}</span>`;
+    const unassigned = m.tipo === "gasto" && isInvestmentName(m.categoria) && !m.project_id
+      ? '<small class="mov-unassigned-project">Sin proyecto</small>' : "";
     const signo = transfer ? "" : (m.tipo === "ingreso" ? "+" : "−");
     const cls = transfer ? "" : (m.tipo === "ingreso" ? "amount-in" : "amount-out");
     const editing = state.editId === m.id ? " editing" : "";
@@ -210,7 +212,7 @@ function renderMovTable() {
       <td role="cell" class="mov-date">${fechaCorta(m.fecha)}</td>
       <td role="cell" class="mov-detail"><button type="button" class="mov-detail-trigger" data-detail="${m.id}" data-kind="${kind}"
         aria-haspopup="dialog" aria-controls="movement-detail-dialog">${esc(shortMovementDetail(m.descripcion))}</button></td>
-      <td role="cell" class="mov-category">${etiqueta}</td>
+      <td role="cell" class="mov-category">${etiqueta}${unassigned}</td>
       <td role="cell" class="mov-account"><span class="mov-account-text">${transfer ? `${esc(m.source_account)} → ${esc(m.destination_account)}` : esc(m.cuenta || "—")}</span></td>
       <td role="cell" class="num amount ${cls}">${signo}${money(m.total ?? m.monto)}</td>
       <td role="cell" class="mov-row-actions"><div class="row-actions">
@@ -240,11 +242,13 @@ function openMovementDetail(m) {
       pendiente: `Pendiente ${money(p.saldo)}`, aplicado: `Pago aplicado ${money(p.aplicado)}` };
     loanState = `<span class="loan-state loan-${esc(p.estado)}">${labels[p.estado] || esc(p.estado)}</span>`;
   }
-  $("#movement-detail-extra").innerHTML = loanState + movementBreakdown(m);
+  const project = state.catalogos.proyectos.find((p) => p.id === m.project_id);
+  const projectName = project ? `<small class="movement-breakdown">Proyecto · ${esc(project.nombre)}</small>` : "";
+  $("#movement-detail-extra").innerHTML = loanState + movementBreakdown(m) + projectName;
   $("#movement-detail-dialog").showModal();
 }
 
-function closeMovementDetailOnBackdrop(ev) {
+function closeDialogOnBackdrop(ev) {
   const dialog = ev.currentTarget;
   if (ev.target !== dialog) return;
   const { left, right, top, bottom } = dialog.getBoundingClientRect();
@@ -303,16 +307,22 @@ function renderLoanGroups() {
 }
 
 /* ---------- formulario de movimientos ---------- */
+const PROJECT_INCOME_SOURCE = "proyecto_personal";
+const incomeCategoryLabel = (name) => name === PROJECT_INCOME_SOURCE ? "Proyecto personal" : name;
+const isInvestmentName = (name) => String(name || "").trim().normalize("NFD")
+  .replace(/[\u0300-\u036f]/g, "").toLowerCase() === "inversion";
+const expenseCategoryLabel = (name) => isInvestmentName(name) ? "Inversión" : name;
+
 function populateForm() {
   if (!state.catalogos) return;
   const sel = $("#f-categoria");
   const previo = sel.value;
   sel.innerHTML = state.catalogos.categorias
-    .map((s) => `<option value="${esc(s)}">${esc(s)}</option>`).join("");
+    .map((s) => `<option value="${esc(s)}">${esc(expenseCategoryLabel(s))}</option>`).join("");
   if (previo && state.catalogos.categorias.includes(previo)) sel.value = previo;
   const fuentePrevia = $("#f-fuente").value;
   $("#f-fuente").innerHTML = state.catalogos.fuentes_ingreso
-    .map((f) => `<option value="${esc(f)}">${esc(f)}</option>`).join("");
+    .map((f) => `<option value="${esc(f)}">${esc(incomeCategoryLabel(f))}</option>`).join("");
   if (fuentePrevia && state.catalogos.fuentes_ingreso.includes(fuentePrevia)) {
     $("#f-fuente").value = fuentePrevia;
   }
@@ -323,6 +333,13 @@ function populateForm() {
     const select = $(id); const previous = select.value;
     select.innerHTML = `<option value="">Selecciona una cuenta</option>${accountOptions}`;
     if (previous && state.catalogos.cuentas.some((a) => String(a.id) === previous)) select.value = previous;
+  }
+  const project = $("#f-project");
+  const previousProject = project.value;
+  project.innerHTML = '<option value="">Selecciona un proyecto</option>' + state.catalogos.proyectos
+    .map((p) => `<option value="${p.id}">${esc(p.nombre)}</option>`).join("");
+  if (state.catalogos.proyectos.some((p) => String(p.id) === previousProject)) {
+    project.value = previousProject;
   }
   updateLoanDetailField();
 }
@@ -410,13 +427,20 @@ function resetCharges() {
 function updateLoanDetailField() {
   updateCharges();
   const tipo = $("#f-tipo").value;
+  const category = tipo === "gasto" ? $("#f-categoria").value : $("#f-fuente").value;
+  const projectIncome = tipo === "ingreso" && category === PROJECT_INCOME_SOURCE;
+  const requiresProject = projectIncome || (tipo === "gasto" && isInvestmentName(category));
+  const eligible = projectIncome || (tipo === "gasto" && !isLoanName(category));
+  $("#movement-project").hidden = !eligible;
+  $("#movement-project-label").textContent = requiresProject ? "Proyecto" : "Proyecto (opcional)";
+  $("#f-project").required = requiresProject;
+  $("#f-project").disabled = !eligible || state.editSubscriptionPayment === true;
   if (tipo === "transferencia") {
     $("#f-desc-label").textContent = "Descripción";
     $("#f-desc").placeholder = "Ej. mover dinero a Binance";
     $("#loan-help").hidden = true;
     return;
   }
-  const category = tipo === "gasto" ? $("#f-categoria").value : $("#f-fuente").value;
   const loan = isLoanName(category);
   $("#f-desc-label").textContent = loan ? "Persona" : "Descripción";
   $("#f-desc").placeholder = loan ? "Nombre de la persona" : tipo === "ingreso" ? "Ej. sueldo, comisión recibida…" : "Ej. compra, pago de servicio…";
@@ -478,6 +502,9 @@ function enterEditMode(m) {
   state.editCommerce = m.comercio || null;
   state.editId = m.id;
   state.editKind = m.tipo === "transferencia" ? "transfer" : "movement";
+  state.editProjectId = m.project_id;
+  state.editProjectIncome = m.tipo === "ingreso" && m.fuente_ingreso === PROJECT_INCOME_SOURCE;
+  state.editSubscriptionPayment = m.subscription_payment;
   setTipo(m.tipo);
   $("#f-monto").value = m.monto;
   $("#f-fecha").value = m.fecha;
@@ -487,9 +514,13 @@ function enterEditMode(m) {
     $("#f-transfer-destination").value = m.destination_account_id;
   } else if (m.tipo === "gasto") {
     if (m.categoria) $("#f-categoria").value = m.categoria;
+    if (!$("#f-categoria").value && isInvestmentName(m.categoria)) {
+      $("#f-categoria").value = state.catalogos.categorias.find(isInvestmentName) || m.categoria;
+    }
   } else if (m.fuente_ingreso) {
     $("#f-fuente").value = m.fuente_ingreso;
   }
+  $("#f-project").value = m.project_id || "";
   if (m.account_id) $("#f-account").value = m.account_id;
   $("#f-charges-enabled").checked = Boolean(m.comision || m.impuesto);
   multipleCharges = Boolean(m.comision && m.impuesto);
@@ -509,6 +540,11 @@ function enterEditMode(m) {
 function exitEditMode() {
   state.editId = null;
   state.editKind = null;
+  state.editProjectId = null;
+  state.editProjectIncome = false;
+  state.editSubscriptionPayment = false;
+  $("#f-project").value = "";
+  updateLoanDetailField();
   $("#mov-submit").textContent = "Registrar";
   $("#mov-cancel-edit").hidden = true;
   $(".form-card").classList.remove("editing");
@@ -537,6 +573,12 @@ async function submitMov(ev) {
     payload.account_id = Number($("#f-account").value);
     if (tipo === "gasto") payload.categoria = $("#f-categoria").value;
     else payload.fuente_ingreso = $("#f-fuente").value;
+    const project = $("#f-project");
+    if (!project.disabled) payload.project_id = Number(project.value) || null;
+    else if (!state.editSubscriptionPayment && state.editProjectId &&
+             (state.editProjectIncome || isLoanName(payload.categoria || payload.fuente_ingreso))) {
+      payload.project_id = null;
+    }
   }
   if (tipo !== "ingreso" && $("#f-charges-enabled").checked) {
     payload.comision = Number($("#f-comision").value) || 0;
@@ -567,6 +609,7 @@ async function submitMov(ev) {
     } else {
       await api(transfer ? "/api/transferencias" : "/api/movimientos", jsonReq("POST", payload));
       $("#f-monto").value = ""; $("#f-desc").value = "";
+      $("#f-project").value = "";
       resetCharges();
     }
   } catch (e) {
@@ -594,16 +637,16 @@ async function submitMov(ev) {
 }
 async function deleteMov(id, kind = "movement") {
   const m = state.movs.find((x) => x.id == id && (x.tipo === "transferencia") === (kind === "transfer"));
-  const ok = await confirmDialog(
-    `Se eliminará "${m ? m.descripcion : "este movimiento"}". Esta acción no se puede deshacer.`,
-  );
-  if (!ok) return;
   try {
     const base = kind === "transfer" ? "/api/transferencias/" : "/api/movimientos/";
-    await api(base + id, { method: "DELETE" });
+    const due = kind === "movement" ? (await api(base + id + "/suscripcion")).due : null;
+    const message = due ? `Se eliminará el gasto y se restaurará el vencimiento del ${fmtDMY(due)}.`
+      : `Se eliminará "${m ? m.descripcion : "este movimiento"}". Esta acción no se puede deshacer.`;
+    if (!await confirmDialog(message, due ? "Deshacer pago" : "Eliminar")) return;
+    await api(base + id + (due ? "?deshacer_pago=true" : ""), { method: "DELETE" });
     if (state.editId === Number(id) && state.editKind === kind) exitEditMode();
     await refresh();
-  } catch (e) { showToast("No se pudo eliminar", false); }
+  } catch (e) { showToast(e.message, false); }
 }
 
 function handleMovRowAction(ev) {
@@ -1115,14 +1158,16 @@ async function descargarReporte() {
 }
 
 /* ---------- navegación + refresco ---------- */
-const TITLES = { resumen: "Resumen", movimientos: "Movimientos", reportes: "Reportes" };
+const TITLES = { resumen: "Resumen", movimientos: "Movimientos", reportes: "Reportes",
+  proyectos: "Proyectos" };
 function showView(view) {
   if (_cal) _cal.close();
   state.activeView = view;
   $$(".nav-item[data-view]").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
   $$(".view").forEach((v) => v.classList.toggle("active", v.dataset.view === view));
   $("#view-title").textContent = TITLES[view];
-  const SUBS = { movimientos: "Alta, edición y borrado", reportes: "Descarga en CSV" };
+  const SUBS = { movimientos: "Alta, edición y borrado", reportes: "Descarga en CSV",
+    proyectos: "" };
   $("#periodo-lbl").textContent = view === "resumen"
     ? periodoTexto(state.overview ? state.overview.periodo : null)
     : SUBS[view];
@@ -1132,6 +1177,7 @@ function showView(view) {
     refreshPeriod("rep");
     updateRepCount();
   }
+  if (view === "proyectos") projectView.load();
   renderActiveCharts();
 }
 function renderActiveCharts() {
@@ -1140,7 +1186,7 @@ function renderActiveCharts() {
   requestAnimationFrame(() => Object.values(charts).forEach((c) => c.resize()));
 }
 
-async function refresh() {
+async function refresh({ withProjects = true } = {}) {
   // Días con datos: definen los atajos y los puntos del calendario.
   state.dias = await api("/api/dias");
   state.diasSet = new Set(state.dias.dias.map((d) => d.fecha));
@@ -1193,6 +1239,7 @@ async function refresh() {
   renderKPIs(); renderSobres(); renderMovTable();
   populateForm(); populateFiltroCat(); populateFiltroCuenta();
   renderActiveCharts();
+  if (withProjects && state.activeView === "proyectos") await projectView.load();
   setOnline(true);
 }
 
@@ -1262,6 +1309,8 @@ async function init() {
   $$("#mov-range-seg .seg-btn").forEach((b) =>
     b.classList.toggle("active", b.dataset.preset === state.movRange.preset));
 
+  projectView.init();
+
   // navegación
   $$(".nav-item[data-view]").forEach((b) => b.addEventListener("click", () => showView(b.dataset.view)));
   $("#btn-refresh").addEventListener("click", refreshWithFeedback);
@@ -1290,7 +1339,7 @@ async function init() {
   $("#mov-cancel-edit").addEventListener("click", exitEditMode);
   $("#mov-tbody").addEventListener("click", handleMovRowAction);
   $("#loan-groups").addEventListener("click", handleMovRowAction);
-  $("#movement-detail-dialog").addEventListener("click", closeMovementDetailOnBackdrop);
+  $("#movement-detail-dialog").addEventListener("click", closeDialogOnBackdrop);
 
   // categoría nueva al vuelo (＋)
   $("#btn-add-cat").addEventListener("click", () => toggleNewCat($("#new-cat").hidden));
@@ -1401,7 +1450,14 @@ async function init() {
   window.addEventListener("offline", () => setOnline(false));
   applyAutoRefresh();
 
-  try { await refresh(); } catch (e) { setOnline(false); }
+  try {
+    await refresh();
+    const query = new URLSearchParams(location.search);
+    const projectId = Number(query.get("proyecto"));
+    if (Number.isSafeInteger(projectId) && projectId > 0) {
+      projectView.openFromLink(projectId, Number(query.get("suscripcion")));
+    }
+  } catch (e) { setOnline(false); }
 }
 
 document.addEventListener("DOMContentLoaded", init);

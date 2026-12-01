@@ -7,7 +7,11 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
-from brujula.services.movement_inputs import normalizar_nombre
+from brujula.services.movement_inputs import MovimientoIn, normalizar_nombre
+
+
+class DashboardMovementIn(MovimientoIn):
+    project_id: int | None = Field(default=None, gt=0)
 
 
 def _limpiar_opcional(v: str | None) -> str | None:

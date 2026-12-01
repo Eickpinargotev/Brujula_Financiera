@@ -52,6 +52,7 @@ async def test_seed_inserts_envelopes(session: AsyncSession) -> None:
         "transporte",
         "ahorro",
         "prestamo",
+        "inversión",
     }
     personal = next(e for e in envs if e.nombre == "personal")
     assert personal.tipo == "porcentaje"
@@ -82,7 +83,7 @@ async def test_seed_inserts_accounts(session: AsyncSession) -> None:
     await session.commit()
     accounts = (await session.execute(select(Account).order_by(Account.id))).scalars().all()
     assert [a.nombre for a in accounts] == [
-        "Banco Guayaquil", "Banco Pichincha", "Binance", "UglyCash"
+        "Banco Guayaquil", "Banco Pichincha", "Binance", "UglyCash", "Efectivo"
     ]
     assert all(a.moneda == "USD" and a.activa for a in accounts)
 

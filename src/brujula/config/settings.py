@@ -42,6 +42,7 @@ class Settings(BaseSettings):
     # --- Bot opcional ---
     telegram_bot_token: SecretStr = SecretStr("")
     telegram_allowed_chat_id: str = ""
+    dashboard_public_url: str = ""
     openai_api_key: SecretStr = SecretStr("")
     elevenlabs_api_key: SecretStr = SecretStr("")
 

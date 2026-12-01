@@ -9,6 +9,7 @@
   <script defer src="{{ url_for('static', path='/vendor/echarts.min.js') }}?v={{ static_v }}"></script>
   <script defer src="{{ url_for('static', path='/js/period-picker.js') }}?v={{ static_v }}"></script>
   <script defer src="{{ url_for('static', path='/js/app.js') }}?v={{ static_v }}"></script>
+  <script defer src="{{ url_for('static', path='/js/projects.js') }}?v={{ static_v }}"></script>
 </head>
 <body class="private">
   <div class="layout">
@@ -26,6 +27,9 @@
         </button>
         <button class="nav-item" data-view="movimientos">
           <span class="nav-ico">⇅</span> Movimientos
+        </button>
+        <button class="nav-item" data-view="proyectos">
+          <span class="nav-ico" aria-hidden="true">▦</span> Proyectos
         </button>
         <button class="nav-item" data-view="reportes">
           <span class="nav-ico">⤓</span> Reportes
@@ -207,6 +211,11 @@
                 </div>
               </div>
 
+              <label class="field full" id="movement-project" hidden>
+                <span id="movement-project-label">Proyecto</span>
+                <select id="f-project" name="project_id"></select>
+              </label>
+
               <label class="field full" id="commission-provider" hidden>
                 <span>Origen de la comisión</span>
                 <select id="f-commission-provider"><option value="UglyCash">UglyCash</option></select>
@@ -319,6 +328,8 @@
           <p class="muted report-count" id="rep-count">—</p>
         </div>
       </section>
+
+      {% include "projects.html" %}
 
       </div><!-- /.scroll-area -->
     </main>

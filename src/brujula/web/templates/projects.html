@@ -1,0 +1,91 @@
+<section class="view" data-view="proyectos">
+  <p class="form-error" id="project-error" role="alert" hidden></p>
+  <div id="project-index" class="card">
+    <div class="card-head"><h2>Tus proyectos</h2></div>
+    <form id="project-create" class="project-create-form">
+      <label class="field">Nombre del proyecto<input name="name" maxlength="100" required /></label>
+      <button type="submit" class="btn btn-primary">Crear proyecto</button>
+    </form>
+    <div id="project-list" class="project-grid"></div>
+  </div>
+
+  <div id="project-detail" hidden>
+    <header class="project-header">
+      <button type="button" class="btn btn-ghost" id="project-back">← Proyectos</button>
+      <h2 id="project-name"></h2>
+    </header>
+    <label class="field project-period">Periodo
+      <select id="project-period">
+        <option value="mes">Este mes</option><option value="todo">Todo el historial</option>
+      </select>
+    </label>
+    <div class="project-totals">
+      <div class="card kpi" data-accent="green"><span class="kpi-label">Ingresos</span><strong class="kpi-value amount" id="project-income"></strong></div>
+      <div class="card kpi" data-accent="amber"><span class="kpi-label">Gastos</span><strong class="kpi-value amount" id="project-expenses"></strong></div>
+      <div class="card kpi"><span class="kpi-label" id="project-result-label">Resultado</span><strong class="kpi-value amount" id="project-balance"></strong></div>
+    </div>
+
+    <div class="project-header">
+      <button type="button" id="project-open-subscriptions" class="btn btn-primary">Suscripciones</button>
+      <span class="muted" id="project-pending" hidden></span>
+    </div>
+
+    <dialog id="project-subscription-dialog" class="card project-dialog project-subscription-dialog" aria-labelledby="project-subscriptions-title">
+      <div class="card-head">
+        <h2 id="project-subscriptions-title">Suscripciones</h2>
+        <form method="dialog"><button type="submit" class="btn btn-ghost btn-sm" aria-label="Cerrar suscripciones">✕</button></form>
+      </div>
+      <p class="form-error" id="project-subscription-error" role="alert" hidden></p>
+      <button type="button" id="project-add-subscription" class="btn btn-primary project-add-subscription"
+              aria-haspopup="dialog" aria-controls="project-subscription-editor">Agregar suscripción</button>
+      <div class="project-subscription-table-wrap">
+        <table class="project-subscription-table" aria-label="Suscripciones del proyecto">
+          <thead><tr>
+            <th scope="col">Nombre</th><th scope="col">Precio</th>
+            <th scope="col">Próximo pago</th><th scope="col">Estado</th>
+            <th scope="col" aria-label="Acciones"></th>
+          </tr></thead>
+          <tbody id="project-subscriptions"></tbody>
+        </table>
+      </div>
+      <div id="project-subscription-actions" class="project-subscription-actions" popover>
+        <button type="button" class="btn btn-ghost" data-action="pay">Marcar pagada</button>
+        <button type="button" class="btn btn-ghost" data-action="edit">Editar</button>
+        <button type="button" class="btn btn-ghost" data-action="cancel">Cancelar suscripción</button>
+      </div>
+    </dialog>
+    <dialog id="project-subscription-editor" class="card project-dialog"
+            aria-labelledby="project-subscription-editor-title">
+      <div class="card-head"><h2 id="project-subscription-editor-title">Agregar suscripción</h2></div>
+      <form id="project-subscription-form" class="project-form">
+        <label class="field full">Nombre<input name="name" maxlength="100" required autofocus /></label>
+        <label class="field">Monto (USD)<input name="amount" type="number" min="0.01" step="0.01" required /></label>
+        <label class="field">Frecuencia<select name="frequency"><option value="mensual">Mensual</option><option value="anual">Anual</option></select></label>
+        <label class="field full"><span id="project-due-label">Primer vencimiento pendiente</span><input name="due" type="date" required /></label>
+        <label class="field full">Cuenta de pago<select name="account_id" required></select></label>
+        <p class="form-error full" id="project-subscription-editor-error" role="alert" hidden></p>
+        <button type="button" class="btn btn-ghost" id="project-close-subscription-editor">Cancelar</button>
+        <button type="submit" class="btn btn-primary" id="project-save-sub">Guardar suscripción</button>
+        <button type="button" class="btn btn-ghost full" id="project-editor-pay" hidden>Marcar pagada</button>
+      </form>
+    </dialog>
+    <dialog id="project-cancel-dialog" class="card project-dialog" aria-labelledby="project-cancel-title">
+      <h2 id="project-cancel-title">Cancelar suscripción</h2>
+      <p id="project-cancel-summary"></p>
+      <form method="dialog" class="project-form">
+        <button class="btn btn-ghost" value="keep">Volver</button>
+        <button class="btn btn-primary" value="cancel">Cancelar suscripción</button>
+      </form>
+    </dialog>
+    <dialog id="project-pay-dialog" class="card project-dialog" aria-labelledby="project-pay-title">
+      <h2 id="project-pay-title">Registrar pago</h2>
+      <p id="project-pay-summary"></p>
+      <form id="project-pay-form" class="project-form">
+        <label class="field full">Fecha de pago<input name="paid_on" type="date" required /></label>
+        <button type="button" id="project-pay-close" class="btn btn-ghost">Cancelar</button>
+        <button type="submit" class="btn btn-primary">Registrar pago</button>
+      </form>
+      <p id="project-pay-error" class="form-error" role="alert" hidden></p>
+    </dialog>
+  </div>
+</section>

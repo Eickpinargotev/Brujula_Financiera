@@ -5,6 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from brujula.db import repository as repo
 from brujula.db.models import Account, Movimiento, Transfer
 from brujula.domain import loans
+from brujula.domain.categories import is_investment_category
 from brujula.services.movement_inputs import (
     COMMISSION_INCOME_SOURCE,
     MovimientoIn,
@@ -14,6 +15,12 @@ from brujula.services.movement_inputs import (
 
 class MovementError(ValueError):
     """El movimiento incumple una regla y requiere corrección."""
+
+
+def validate_investment_project(payload: MovimientoIn, project_id: int | None) -> None:
+    if (payload.tipo == "gasto" and is_investment_category(payload.categoria or payload.sobre)
+            and project_id is None):
+        raise MovementError("Selecciona un proyecto para este gasto de inversión.")
 
 
 async def cuenta_valida(
@@ -124,8 +131,9 @@ async def active_accounts(session: AsyncSession) -> list[Account]:
 
 
 async def create_movement(
-    session: AsyncSession, payload: MovimientoIn
+    session: AsyncSession, payload: MovimientoIn, *, project_id: int | None = None,
 ) -> tuple[Movimiento, Account]:
+    validate_investment_project(payload, project_id)
     account = await cuenta_valida(session, payload.account_id)
     movement = await repo.add_movimiento(session, **normalizar_mov(payload))  # type: ignore[arg-type]
     await validar_excedente_prestamo(session, movement.id)

@@ -23,6 +23,7 @@ from sqlalchemy.pool import StaticPool
 from brujula.config.settings import get_settings
 from brujula.db import engine as engine_mod
 from brujula.db.engine import create_all
+from brujula.db.models import Movimiento
 from brujula.db.seed import seed_if_empty
 from brujula.domain.dates import today
 from brujula.integrations.agent_api import AgentAPI
@@ -50,6 +51,8 @@ async def client(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[httpx.AsyncCl
         poolclass=StaticPool,
         connect_args={"check_same_thread": False},
     )
+    async with eng.begin() as connection:
+        await connection.exec_driver_sql("PRAGMA foreign_keys=ON")
     await create_all(eng)
     maker = async_sessionmaker(eng, expire_on_commit=False)
     async with maker() as s:
@@ -214,7 +217,7 @@ async def test_cuentas_movimientos_transferencias_y_conciliacion(
     await _login(client)
     accounts = (await client.get("/api/cuentas")).json()
     assert [a["nombre"] for a in accounts["items"]] == [
-        "Banco Guayaquil", "Banco Pichincha", "Binance", "UglyCash"
+        "Banco Guayaquil", "Banco Pichincha", "Binance", "UglyCash", "Efectivo"
     ]
     assert accounts["total"] == 0.0
 
@@ -238,7 +241,7 @@ async def test_cuentas_movimientos_transferencias_y_conciliacion(
     assert created.status_code == 201
     transfer_id = created.json()["id"]
     balances = (await client.get("/api/cuentas")).json()
-    assert [a["saldo"] for a in balances["items"]] == [50.0, 0.0, 30.0, 0.0]
+    assert [a["saldo"] for a in balances["items"]] == [50.0, 0.0, 30.0, 0.0, 0.0]
     overview = (await client.get("/api/overview?desde=2026-09-01&hasta=2026-09-30")).json()
     assert overview["cuentas"]["total"] == 80.0
     assert overview["kpis"]["ingreso_mes"] == 100.0
@@ -256,7 +259,7 @@ async def test_cuentas_movimientos_transferencias_y_conciliacion(
     updated = await client.put(f"/api/transferencias/{transfer_id}", json=transfer)
     assert updated.status_code == 200
     assert [a["saldo"] for a in (await client.get("/api/cuentas")).json()["items"]] == [
-        70.0, 0.0, 10.0, 0.0
+         70.0, 0.0, 10.0, 0.0, 0.0
     ]
     assert (await client.delete(f"/api/transferencias/{transfer_id}")).status_code == 200
 
@@ -1444,3 +1447,224 @@ async def test_telegram_gastos_por_periodo_sin_agente(
         await press("gastos:mes", expired_menu)
         assert "consulta ya se cerró" in callbacks[-1]["text"]
         assert not (tmp_path / "usage.jsonl").exists()
+
+
+async def test_proyectos_preservan_movimientos_y_evitan_cobros_duplicados(
+    client: httpx.AsyncClient,
+) -> None:
+    import asyncio
+
+    assert (await client.get("/api/proyectos")).status_code == 401
+    await _login(client)
+    old_id = await _gasto(client, "2026-01-01", 7.5, "Movimiento anterior")
+    accounts = (await client.get("/api/catalogos")).json()["cuentas"]
+    cash = next(account["id"] for account in accounts if account["nombre"] == "Efectivo")
+    project = (await client.post("/api/proyectos", json={"name": "Tienda"})).json()
+    url = f"/api/proyectos/{project['id']}"
+    assert (await client.post("/api/proyectos", json={"name": "tienda"})).status_code == 409
+
+    assert (await client.post(f"{url}/movimientos", json={
+        "tipo": "ingreso", "monto": 75, "fecha": "2026-01-01", "account_id": cash,
+        "descripcion": "Venta", "fuente_ingreso": "trabajo",
+    })).status_code == 201
+    assert (await client.post(f"{url}/movimientos", json={
+        "tipo": "gasto", "monto": 10, "fecha": "2026-01-01", "account_id": cash,
+        "descripcion": "Publicidad", "categoria": "personal", "comision": 0.5,
+    })).status_code == 201
+    assert (await client.get(url)).json()["balance"] == 64.5
+    assert (await client.post(f"{url}/suscripciones", json={
+        "name": "Aplicación", "amount": "19.99", "frequency": "mensual",
+        "first_due": "2024-01-31", "account_id": cash, "category": "personal",
+    })).status_code == 201
+    info = (await client.get(url)).json()
+    assert info["expenses"] == 10.5
+    sub_url = f"{url}/suscripciones/{info['subscriptions'][0]['id']}"
+    payment = {"due": "2024-01-31", "paid_on": "2024-01-31"}
+    response, retry = await asyncio.gather(
+        client.post(f"{sub_url}/pago", json=payment),
+        client.post(f"{sub_url}/pago", json=payment),
+    )
+    assert response.status_code == retry.status_code == 200
+    assert response.json() == retry.json()
+    info = (await client.get(url)).json()
+    assert info["income"] == 75 and info["expenses"] == 30.49 and info["balance"] == 44.51
+    assert info["subscriptions"][0]["next_due"] == "2024-02-29"
+    paid_id = response.json()["movement_id"]
+    entries = (await client.get("/api/movimientos")).json()
+    assert {old_id, paid_id}.issubset({row["id"] for row in entries})
+    assert next(row for row in entries if row["id"] == paid_id)["cuenta"] == "Efectivo"
+    paid = next(row for row in entries if row["id"] == paid_id)
+    assert paid["categoria"] == "inversión" and paid["project_id"] == project["id"]
+    assert (await client.post(f"{sub_url}/pago", json={
+        "due": "2024-02-29", "paid_on": "2024-02-29",
+    })).status_code == 200
+    assert (await client.get(url)).json()["subscriptions"][0]["next_due"] == "2024-03-31"
+    assert (await client.post(f"{sub_url}/cancelacion")).status_code == 200
+    assert (await client.post(f"{sub_url}/pago", json={"due": "2024-03-31"})).status_code == 422
+    info = (await client.get(url)).json()
+    assert info["subscriptions"][0]["cancelled"]
+    assert len(info["movements"]) == 4
+
+
+async def test_telegram_avisa_una_vez_por_renovacion_y_respeta_cancelacion(
+    client: httpx.AsyncClient,
+) -> None:
+    from brujula.integrations.subscription_reminders import notify_due
+
+    await _login(client)
+    project = (await client.post("/api/proyectos", json={"name": "Tienda"})).json()
+    url = f"/api/proyectos/{project['id']}/suscripciones"
+    data = {"amount": "25.50", "frequency": "anual", "first_due": "2024-02-29",
+            "account_id": ACCOUNT_ID, "category": "personal"}
+    active = (await client.post(url, json={**data, "name": "Activa"})).json()["id"]
+    cancelled = (await client.post(url, json={**data, "name": "Cancelada"})).json()["id"]
+    await client.post(f"{url}/{cancelled}/cancelacion")
+    sent = []
+
+    def telegram(request: httpx.Request) -> httpx.Response:
+        assert request.url.path.endswith("/sendMessage")
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={"ok": True, "result": {"message_id": len(sent)}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(telegram)) as transport:
+        api = TelegramAPI(transport, "1:mock")
+        await notify_due(api, 42, date(2024, 2, 25))
+        assert sent == []
+        await notify_due(api, 42, date(2024, 2, 26))
+        await notify_due(api, 42, date(2024, 2, 27))
+        assert len(sent) == 1 and sent[0]["chat_id"] == 42
+        assert "Activa vence en 3 días" in sent[0]["text"] and "Cancelada" not in sent[0]["text"]
+        assert (await client.post(f"{url}/{active}/pago", json={
+            "due": "2024-02-29", "paid_on": "2024-02-29",
+        })).status_code == 200
+        await notify_due(api, 42, date(2025, 2, 25))
+        assert len(sent) == 2 and "28/02/2025" in sent[1]["text"]
+        await client.post(url, json={**data, "name": "Pendiente"})
+        await notify_due(api, 42, date(2025, 3, 1), "https://dashboard.example")
+        await notify_due(api, 42, date(2025, 3, 2), "https://dashboard.example")
+        assert len(sent) == 3 and "venció y sigue pendiente" in sent[-1]["text"]
+        button = sent[-1]["reply_markup"]["inline_keyboard"][0][0]
+        assert button["url"].startswith(f"https://dashboard.example/?proyecto={project['id']}")
+
+
+async def test_proyectos_vinculan_movimientos_y_calculan_resultado_mensual(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("brujula.web.routes.projects.today", lambda: date(2026, 11, 28))
+    await _login(client)
+    project = (await client.post("/api/proyectos", json={"name": "Tienda"})).json()
+    url = f"/api/proyectos/{project['id']}"
+    old = await _gasto(client, "2026-10-31", 8, "Publicidad anterior")
+    new = await _gasto(client, "2026-11-01", 12, "Publicidad actual")
+    candidates = (await client.get(f"{url}/vinculables?q=publicidad")).json()
+    assert [item["id"] for item in candidates] == [new, old]
+    for movement_id in [old, new, new]:
+        response = await client.post(f"{url}/vinculos", json={"movement_id": movement_id})
+        assert response.status_code == 200
+    other = (await client.post("/api/proyectos", json={"name": "Otro"})).json()
+    assert (await client.post(
+        f"/api/proyectos/{other['id']}/vinculos", json={"movement_id": new},
+    )).status_code == 422
+    assert (await client.get(f"{url}/vinculables")).json() == []
+    month = (await client.get(f"{url}?periodo=mes")).json()
+    assert month["month_start"] == "2026-11-01"
+    assert month["balance"] == -12 and [item["id"] for item in month["movements"]] == [new]
+    assert (await client.get(f"{url}?periodo=todo")).json()["balance"] == -20
+    assert {item["id"] for item in (await client.get("/api/movimientos")).json()} == {old, new}
+
+
+async def test_correccion_de_pago_restaura_vencimiento_y_respeta_historial(
+    client: httpx.AsyncClient,
+) -> None:
+    await _login(client)
+    project = (await client.post("/api/proyectos", json={"name": "Tienda"})).json()
+    url = f"/api/proyectos/{project['id']}"
+    data = {"name": "Servicio", "amount": 10, "frequency": "mensual",
+            "account_id": ACCOUNT_ID, "category": "personal"}
+    sub = await client.post(f"{url}/suscripciones", json={**data, "first_due": "2024-01-31"})
+    sub_url = f"{url}/suscripciones/{sub.json()['id']}"
+    first = (await client.post(f"{sub_url}/pago", json={
+        "due": "2024-01-31", "paid_on": "2024-01-30",
+    })).json()["movement_id"]
+    assert (await client.put(sub_url, json={**data, "amount": 15, "next_due": "2024-02-29"})).status_code == 200
+    last = (await client.post(f"{sub_url}/pago", json={
+        "due": "2024-02-29", "paid_on": "2024-02-28",
+    })).json()["movement_id"]
+    ledger_url = f"/api/movimientos/{last}"
+    assert (await client.delete(ledger_url)).status_code == 409
+    assert (await client.delete("/api/historial?desde=2024-02-28&hasta=2024-02-28")).status_code == 409
+    assert (await client.delete(f"{sub_url}/pagos/{first}")).status_code == 422
+    assert (await client.get(f"{ledger_url}/suscripcion")).json() == {"due": "2024-02-29"}
+    assert (await client.delete(f"{ledger_url}?deshacer_pago=true")).status_code == 200
+    detail = (await client.get(url)).json()
+    assert detail["subscriptions"][0]["next_due"] == "2024-02-29"
+    assert detail["expenses"] == 10
+    assert detail["movements"][0]["date"] == "2024-01-30"
+    assert (await client.delete(f"{sub_url}/pagos/{first}")).status_code == 200
+    detail = (await client.get(url)).json()
+    assert detail["subscriptions"][0]["next_due"] == "2024-01-31"
+    assert detail["expenses"] == 0
+
+
+async def test_enlace_a_suscripcion_conserva_destino_al_iniciar_sesion(
+    client: httpx.AsyncClient,
+) -> None:
+    query = "?proyecto=12&suscripcion=34"
+    assert (await client.get("/" + query, follow_redirects=False)).headers["location"] == "/login" + query
+    form = await client.get("/login" + query)
+    assert 'name="proyecto" value="12"' in form.text
+    assert 'name="suscripcion" value="34"' in form.text
+    login = await client.post("/login", data={
+        "password": PASSWORD, "proyecto": "12", "suscripcion": "34",
+    }, follow_redirects=False)
+    assert login.headers["location"] == "/" + query
+
+
+async def test_movimientos_del_dashboard_se_asignan_a_un_proyecto(client: httpx.AsyncClient) -> None:
+    await _login(client)
+    first = (await client.post("/api/proyectos", json={"name": "Primero"})).json()["id"]
+    second = (await client.post("/api/proyectos", json={"name": "Segundo"})).json()["id"]
+    income = {"tipo": "ingreso", "fuente_ingreso": "proyecto_personal", "monto": 25,
+              "fecha": "2026-01-01", "account_id": ACCOUNT_ID, "descripcion": "Venta"}
+    assert (await client.post("/api/movimientos", json=income)).status_code == 422
+    assert (await client.post("/api/movimientos", json={**income, "project_id": 999})).status_code == 422
+    record = await client.post("/api/movimientos", json={**income, "project_id": first})
+    assert record.status_code == 201
+    ledger = (await client.get("/api/movimientos")).json()
+    assert len(ledger) == 1 and ledger[0]["project_id"] == first
+    assert (await client.get(f"/api/proyectos/{first}")).json()["income"] == 25
+    movement_url = f"/api/movimientos/{record.json()['id']}"
+    assert (await client.put(movement_url, json={**income, "project_id": second})).status_code == 200
+    assert (await client.get(f"/api/proyectos/{first}")).json()["income"] == 0
+    assert (await client.get(f"/api/proyectos/{second}")).json()["income"] == 25
+    expense = await _gasto(client, "2026-01-01", 7, "Publicidad")
+    payload = {"tipo": "gasto", "categoria": "personal", "monto": 7, "fecha": "2026-01-01",
+               "account_id": ACCOUNT_ID, "descripcion": "Publicidad", "project_id": second}
+    assert (await client.put(f"/api/movimientos/{expense}", json=payload)).status_code == 200
+    assert (await client.get(f"/api/proyectos/{second}")).json()["balance"] == 18
+    assert len((await client.get("/api/movimientos")).json()) == 2
+
+
+async def test_inversion_exige_proyecto_al_crear_y_editar(client: httpx.AsyncClient) -> None:
+    await _login(client)
+    project = (await client.post("/api/proyectos", json={"name": "Tienda"})).json()["id"]
+    investment = {"tipo": "gasto", "categoria": "inversión", "monto": 9, "fecha": "2026-01-01",
+                  "account_id": ACCOUNT_ID, "descripcion": "Publicidad"}
+    assert (await client.post("/api/movimientos", json=investment)).status_code == 422
+    assert (await client.get("/api/movimientos")).json() == []
+    old = await _gasto(client, "2026-01-01", 9, "Publicidad")
+    async with engine_mod.get_sessionmaker()() as session:
+        legacy = await session.get(Movimiento, old)
+        assert legacy is not None
+        legacy.sobre = "inversión"
+        await session.commit()
+    legacy_row = (await client.get("/api/movimientos")).json()[0]
+    assert legacy_row["categoria"] == "inversión" and legacy_row["project_id"] is None
+    path = f"/api/movimientos/{old}"
+    assert (await client.put(path, json=investment)).status_code == 422
+    assert (await client.put(path, json={**investment, "project_id": project})).status_code == 200
+    assert (await client.put(path, json=investment)).status_code == 200
+    assert (await client.put(path, json={**investment, "project_id": None})).status_code == 422
+    rows = (await client.get("/api/movimientos")).json()
+    assert len(rows) == 1 and rows[0]["project_id"] == project
+    assert (await client.get(f"/api/proyectos/{project}")).json()["expenses"] == 9

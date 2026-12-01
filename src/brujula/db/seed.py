@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from brujula.db.models import Account, Envelope, Goal, IncomeSource, Parameter, Recurrente
+from brujula.domain.categories import INVESTMENT_CATEGORY, is_investment_category
 from brujula.domain.loans import is_loan_category
 
 # Parámetros financieros iniciales. (clave -> (valor, descripción))
@@ -60,6 +61,7 @@ _DEFAULT_ACCOUNTS: list[str] = [
     "Banco Pichincha",
     "Binance",
     "UglyCash",
+    "Efectivo",
 ]
 
 # Cargos recurrentes reales (para pronóstico). Shopify: estudiantil + IVA 15% + ISD 5%.
@@ -98,6 +100,9 @@ async def seed_if_empty(session: AsyncSession) -> bool:
     elif not any(is_loan_category(name) for name in existing_envelopes):
         session.add(Envelope(nombre="prestamo", tipo="fijo", valor=0.0, arrastre=True))
         seeded = True
+    if not any(is_investment_category(name) for name in existing_envelopes):
+        session.add(Envelope(nombre=INVESTMENT_CATEGORY, tipo="fijo", valor=0.0))
+        seeded = True
 
     existing_sources = list((await session.execute(select(IncomeSource.nombre))).scalars().all())
     if not existing_sources:
@@ -112,7 +117,10 @@ async def seed_if_empty(session: AsyncSession) -> bool:
         seeded = True
 
     existing_accounts = set((await session.execute(select(Account.nombre))).scalars().all())
+    has_cash = any(name.strip().casefold() == "efectivo" for name in existing_accounts)
     for nombre in _DEFAULT_ACCOUNTS:
+        if nombre == "Efectivo" and has_cash:
+            continue
         if nombre not in existing_accounts:
             session.add(Account(nombre=nombre, moneda="USD", activa=True))
             seeded = True

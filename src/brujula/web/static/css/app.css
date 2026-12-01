@@ -1019,3 +1019,81 @@ body.private .chart { filter: blur(11px); -webkit-filter: blur(11px); pointer-ev
   .mov-form .add-btn { width: 32px; font-size: .95rem; }
   .mov-form .field-help { font-size: .69rem; line-height: 1.25; }
 }
+
+/* Proyectos */
+#project-detail { display: grid; gap: 16px; min-width: 0; }
+.project-header { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.project-header h2 { margin: 0; overflow-wrap: anywhere; font-size: 1.2rem; }
+.project-create-form { display: flex; align-items: end; gap: 10px; margin-bottom: 16px; }
+.project-create-form .field { flex: 1; max-width: 380px; }
+.project-grid, .project-totals, .project-form { display: grid; gap: 12px; }
+.project-grid, .project-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.project-totals { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.project-totals strong { overflow-wrap: anywhere; }
+.project-link { display: flex; justify-content: space-between; gap: 8px; text-align: left; overflow-wrap: anywhere; }
+.project-form .btn { min-height: 40px; }
+.project-period { max-width: 240px; margin: 0; }
+.project-add-subscription { margin-bottom: 12px; }
+.project-dialog {
+  width: min(420px, calc(100% - 32px));
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  color: inherit;
+}
+.project-dialog::backdrop { background: rgb(0 0 0 / 55%); backdrop-filter: blur(4px); }
+.project-subscription-dialog {
+  width: min(640px, calc(100% - 24px));
+  max-height: min(720px, calc(100dvh - 32px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.project-subscription-table-wrap { overflow-x: auto; }
+.project-subscription-table { width: 100%; border-collapse: collapse; font-size: .85rem; }
+.project-subscription-table th, .project-subscription-table td {
+  padding: 6px 8px;
+  text-align: left;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--stroke);
+}
+.project-subscription-table thead th { color: var(--muted); font-weight: 500; }
+.project-subscription-table tr:focus { outline: 1px solid currentColor; outline-offset: -1px; }
+.project-subscription-table .project-subscription-name {
+  width: 100%;
+  max-width: clamp(6rem, 30vw, 19rem);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.project-subscription-table .project-subscription-menu-cell,
+.project-subscription-table thead th:last-child {
+  position: sticky;
+  right: 0;
+  background: var(--panel);
+  text-align: right;
+}
+.project-subscription-menu { min-width: 40px; min-height: 40px; font-size: 1.25rem; }
+.project-subscription-actions {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 4px;
+  background: var(--panel-2);
+  color: var(--txt);
+  border: 1px solid var(--stroke);
+  border-radius: 8px;
+  box-shadow: 0 6px 18px rgb(0 0 0 / 28%);
+}
+.project-subscription-actions:popover-open { display: grid; }
+.project-subscription-actions .btn { justify-content: flex-start; text-align: left; }
+.project-status { display: inline-block; padding: 3px 6px; border-radius: 6px; font-size: .76rem; }
+.mov-unassigned-project { display: block; color: var(--amber); font-size: .72rem; margin-top: 3px; }
+
+@media (max-width: 760px) {
+  .project-subscription-table th, .project-subscription-table td { padding-inline: 4px; }
+  .project-subscription-dialog { padding-inline: 10px; }
+  .nav { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .project-grid { grid-template-columns: minmax(0, 1fr); }
+  .project-totals { gap: 6px; }
+  .project-totals .kpi { padding: 10px; }
+  .project-totals .kpi-label { font-size: .65rem; }
+  .project-form input, .project-form select, .project-create-form input { font-size: 1rem; }
+}
