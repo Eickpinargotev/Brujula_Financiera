@@ -184,6 +184,8 @@ class Project(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(collation="NOCASE"), unique=True)
+    description: Mapped[str | None]
+    created_on: Mapped[date | None]
 
 
 class ProjectSubscription(Base):

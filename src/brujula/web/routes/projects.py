@@ -38,17 +38,24 @@ async def subscription_or_404(
 
 @router.get("")
 async def list_projects(session: SessionDep) -> list[dict[str, object]]:
-    return [{"id": item.id, "name": item.name} for item in await repo.list_projects(session)]
+    return [project_data(item) for item in await repo.list_projects(session)]
+
+
+def project_data(project: Project) -> dict[str, object]:
+    return {"id": project.id, "name": project.name,
+            "description": project.description, "created_on": project.created_on}
 
 
 @router.post("", status_code=201)
-async def create_project(payload: projects.ProjectIn, session: SessionDep) -> dict[str, object]:
+async def create_project(payload: projects.ProjectCreate, session: SessionDep) -> dict[str, object]:
     try:
-        item = await repo.add_project(session, payload.name)
+        item = await repo.add_project(
+            session, payload.name, payload.description.strip() or None, payload.created_on,
+        )
         await session.commit()
     except IntegrityError as exc:
         raise HTTPException(409, "Ya existe un proyecto con ese nombre.") from exc
-    return {"id": item.id, "name": item.name}
+    return project_data(item)
 
 
 @router.get("/{project_id}")
@@ -75,7 +82,7 @@ async def detail(
             "last_paid_due": payment.due_date if payment else None,
         })
     return {
-        "id": project.id, "name": project.name, **totals,
+        **project_data(project), **totals,
         "month_start": first, "subscriptions": entries,
         "pending_this_month": sum(
             item.amount_cents for item in subscriptions

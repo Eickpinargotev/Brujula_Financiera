@@ -24,6 +24,11 @@ class ProjectIn(BaseModel):
     name: Name
 
 
+class ProjectCreate(ProjectIn):
+    description: str = Field(default="", max_length=500)
+    created_on: date = Field(default_factory=today)
+
+
 class SubscriptionFields(ProjectIn):
     amount: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
     account_id: int = Field(gt=0)

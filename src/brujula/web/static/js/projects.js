@@ -14,9 +14,14 @@ const projectView = (() => {
       `<option value="${esc(key)}">${esc(label)}</option>`).join("");
 
   function error(message = "") {
-    const activeError = element("project-subscription-editor").open ? "project-subscription-editor-error"
-      : element("project-subscription-dialog").open ? "project-subscription-error" : "project-error";
-    for (const id of ["project-error", "project-subscription-error", "project-subscription-editor-error"]) {
+    const modalErrors = {
+      "project-create-dialog": "project-create-error",
+      "project-subscription-editor": "project-subscription-editor-error",
+      "project-subscription-dialog": "project-subscription-error",
+    };
+    const activeDialog = Object.keys(modalErrors).find((id) => element(id).open);
+    const activeError = modalErrors[activeDialog] || "project-error";
+    for (const id of ["project-error", ...Object.values(modalErrors)]) {
       const output = element(id);
       output.hidden = !message || id !== activeError;
       output.textContent = output.hidden ? "" : message;
@@ -53,6 +58,9 @@ const projectView = (() => {
 
   function render(project) {
     element("project-name").textContent = project.name;
+    const description = element("project-description");
+    description.textContent = project.description || "";
+    description.hidden = !project.description;
     for (const key of ["income", "expenses", "balance"]) {
       element(`project-${key}`).textContent = money(project[key]);
     }
@@ -104,9 +112,13 @@ const projectView = (() => {
         render(data);
       } else {
         element("project-list").innerHTML = data.map((item) =>
-          `<button type="button" class="btn btn-ghost project-link" data-project="${item.id}">
-            ${esc(item.name)} <span aria-hidden="true">→</span>
-          </button>`).join("") || '<p class="muted">Todavía no hay proyectos.</p>';
+          `<li><button type="button" class="btn btn-ghost project-link" data-project="${item.id}">
+            <span class="project-row-summary"><strong>${esc(item.name)}</strong>
+              ${item.description ? `<small class="muted">${esc(item.description)}</small>` : ""}
+            </span>
+            ${item.created_on ? `<time class="muted" datetime="${item.created_on}">${fmtDMY(item.created_on)}</time>` : ""}
+            <span aria-hidden="true">→</span>
+          </button></li>`).join("") || '<li class="muted">Todavía no hay proyectos.</li>';
       }
       element("project-index").hidden = !!projectId;
       element("project-detail").hidden = !projectId;
@@ -158,14 +170,29 @@ const projectView = (() => {
 
   function init() {
     element("project-period").addEventListener("change", load);
-    wireForm("project-create", async (data, form) => {
+    const createDialog = element("project-create-dialog");
+    const createForm = element("project-create");
+    element("project-add").addEventListener("click", () => {
+      if (busy) return;
+      createForm.reset();
+      createForm.elements.created_on.value = state.dias.hoy || "";
+      error();
+      createDialog.showModal();
+    });
+    element("project-create-cancel").addEventListener("click", () => {
+      if (!busy) createDialog.close();
+    });
+    createDialog.addEventListener("cancel", (event) => { if (busy) event.preventDefault(); });
+    createDialog.addEventListener("click", (event) => {
+      if (!busy) closeDialogOnBackdrop(event);
+    });
+    wireForm("project-create", async (data) => {
       const result = await api(root, jsonReq("POST", data));
       state.catalogos.proyectos.push({ id: result.id, nombre: result.name });
       state.catalogos.proyectos.sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
       populateForm();
-      form.reset();
-      element("project-period").value = "mes";
-      selected = result.id;
+      createDialog.close();
+      showToast("Proyecto creado");
     });
     element("project-list").addEventListener("click", (event) => {
       const item = event.target.closest("[data-project]");

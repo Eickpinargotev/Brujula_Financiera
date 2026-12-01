@@ -102,6 +102,16 @@ async def _migrate_charges(engine: AsyncEngine) -> None:
                     )
 
 
+async def _migrate_project_metadata(engine: AsyncEngine) -> None:
+    """Añade metadatos sin asignar fechas a proyectos existentes."""
+    async with engine.begin() as conn:
+        cols = await _table_columns(conn, "projects")
+        if "description" not in cols:
+            await conn.exec_driver_sql("ALTER TABLE projects ADD COLUMN description VARCHAR")
+        if "created_on" not in cols:
+            await conn.exec_driver_sql("ALTER TABLE projects ADD COLUMN created_on DATE")
+
+
 async def _migrate_account_balances(session: AsyncSession) -> bool:
     """Asigna el histórico a Guayaquil y ancla los saldos reales una sola vez."""
     marker = await session.get(Parameter, "accounts_v1_migrated")
@@ -189,6 +199,7 @@ async def bootstrap_database(settings: Settings) -> None:
     await _migrate_drop_categoria(engine)
     await _migrate_goal_commitment_fields(engine)
     await create_all(engine)
+    await _migrate_project_metadata(engine)
     await _migrate_account_id(engine)
     await _migrate_charges(engine)
 

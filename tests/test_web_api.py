@@ -1459,7 +1459,11 @@ async def test_proyectos_preservan_movimientos_y_evitan_cobros_duplicados(
     old_id = await _gasto(client, "2026-01-01", 7.5, "Movimiento anterior")
     accounts = (await client.get("/api/catalogos")).json()["cuentas"]
     cash = next(account["id"] for account in accounts if account["nombre"] == "Efectivo")
-    project = (await client.post("/api/proyectos", json={"name": "Tienda"})).json()
+    project = (await client.post("/api/proyectos", json={
+        "name": "Tienda", "description": "Ventas en línea", "created_on": "2026-10-20",
+    })).json()
+    assert (await client.get("/api/proyectos")).json() == [project]
+    assert project["description"] == "Ventas en línea" and project["created_on"] == "2026-10-20"
     url = f"/api/proyectos/{project['id']}"
     assert (await client.post("/api/proyectos", json={"name": "tienda"})).status_code == 409
 

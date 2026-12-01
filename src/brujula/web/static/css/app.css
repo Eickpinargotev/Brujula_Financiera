@@ -1024,13 +1024,40 @@ body.private .chart { filter: blur(11px); -webkit-filter: blur(11px); pointer-ev
 #project-detail { display: grid; gap: 16px; min-width: 0; }
 .project-header { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
 .project-header h2 { margin: 0; overflow-wrap: anywhere; font-size: 1.2rem; }
-.project-create-form { display: flex; align-items: end; gap: 10px; margin-bottom: 16px; }
-.project-create-form .field { flex: 1; max-width: 380px; }
-.project-grid, .project-totals, .project-form { display: grid; gap: 12px; }
-.project-grid, .project-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.project-list-head { justify-content: flex-end; }
+.project-list { list-style: none; margin: 0; padding: 0; }
+.project-list li + li { border-top: 1px solid var(--stroke); }
+.project-totals, .project-form { display: grid; gap: 12px; }
+.project-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .project-totals { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .project-totals strong { overflow-wrap: anywhere; }
-.project-link { display: flex; justify-content: space-between; gap: 8px; text-align: left; overflow-wrap: anywhere; }
+.project-link {
+  display: grid;
+  width: 100%;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 8px;
+  text-align: left;
+  border-color: transparent;
+}
+.project-link > :last-child { grid-column: -2; }
+.project-link time { white-space: nowrap; font-size: .8rem; }
+.project-row-summary { min-width: 0; }
+.project-row-summary > * { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.project-row-summary small { margin-top: 4px; }
+.project-description { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.project-form textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: 1px solid var(--stroke-strong);
+  border-radius: var(--radius-sm);
+  background: var(--panel-2);
+  color: var(--txt);
+  font: inherit;
+  resize: vertical;
+}
 .project-form .btn { min-height: 40px; }
 .project-period { max-width: 240px; margin: 0; }
 .project-add-subscription { margin-bottom: 12px; }
@@ -1091,9 +1118,8 @@ body.private .chart { filter: blur(11px); -webkit-filter: blur(11px); pointer-ev
   .project-subscription-table th, .project-subscription-table td { padding-inline: 4px; }
   .project-subscription-dialog { padding-inline: 10px; }
   .nav { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .project-grid { grid-template-columns: minmax(0, 1fr); }
   .project-totals { gap: 6px; }
   .project-totals .kpi { padding: 10px; }
   .project-totals .kpi-label { font-size: .65rem; }
-  .project-form input, .project-form select, .project-create-form input { font-size: 1rem; }
+  .project-form input, .project-form select, .project-form textarea { font-size: 1rem; }
 }

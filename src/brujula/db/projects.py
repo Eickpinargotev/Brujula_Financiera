@@ -17,8 +17,10 @@ async def get_project(session: AsyncSession, project_id: int) -> Project | None:
     return await session.get(Project, project_id)
 
 
-async def add_project(session: AsyncSession, name: str) -> Project:
-    project = Project(name=name)
+async def add_project(
+    session: AsyncSession, name: str, description: str | None, created_on: date,
+) -> Project:
+    project = Project(name=name, description=description, created_on=created_on)
     session.add(project)
     await session.flush()
     return project

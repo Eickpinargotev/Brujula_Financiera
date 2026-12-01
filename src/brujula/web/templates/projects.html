@@ -1,12 +1,22 @@
 <section class="view" data-view="proyectos">
   <p class="form-error" id="project-error" role="alert" hidden></p>
   <div id="project-index" class="card">
-    <div class="card-head"><h2>Tus proyectos</h2></div>
-    <form id="project-create" class="project-create-form">
-      <label class="field">Nombre del proyecto<input name="name" maxlength="100" required /></label>
-      <button type="submit" class="btn btn-primary">Crear proyecto</button>
-    </form>
-    <div id="project-list" class="project-grid"></div>
+    <div class="card-head project-list-head">
+      <button type="button" class="btn btn-primary" id="project-add" aria-haspopup="dialog"
+              aria-controls="project-create-dialog">Agregar proyecto</button>
+    </div>
+    <ul id="project-list" class="project-list"></ul>
+    <dialog id="project-create-dialog" class="card project-dialog" aria-labelledby="project-create-title">
+      <div class="card-head"><h2 id="project-create-title">Agregar proyecto</h2></div>
+      <form id="project-create" class="project-form">
+        <label class="field full">Nombre del proyecto<input name="name" maxlength="100" required autofocus /></label>
+        <label class="field full">Descripción (opcional)<textarea name="description" rows="3" maxlength="500"></textarea></label>
+        <label class="field full">Fecha de creación<input name="created_on" type="date" required /></label>
+        <p class="form-error full" id="project-create-error" role="alert" hidden></p>
+        <button type="button" class="btn btn-ghost" id="project-create-cancel">Cancelar</button>
+        <button type="submit" class="btn btn-primary">Crear proyecto</button>
+      </form>
+    </dialog>
   </div>
 
   <div id="project-detail" hidden>
@@ -14,6 +24,7 @@
       <button type="button" class="btn btn-ghost" id="project-back">← Proyectos</button>
       <h2 id="project-name"></h2>
     </header>
+    <p id="project-description" class="muted project-description" hidden></p>
     <label class="field project-period">Periodo
       <select id="project-period">
         <option value="mes">Este mes</option><option value="todo">Todo el historial</option>
